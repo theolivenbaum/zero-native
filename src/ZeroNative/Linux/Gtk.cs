@@ -448,6 +448,87 @@ internal static partial class Gtk
     [LibraryImport(Glib, EntryPoint = "g_free")]
     public static partial void GFree(IntPtr ptr);
 
+    // GBytes — used by gdk_content_provider_new_for_bytes (GTK4 clipboard writes)
+    // and as the return type of gdk_texture_save_to_png_bytes.
+    [LibraryImport(Glib, EntryPoint = "g_bytes_new")]
+    public static partial IntPtr GBytesNew(IntPtr data, UIntPtr size);
+
+    [LibraryImport(Glib, EntryPoint = "g_bytes_get_data")]
+    public static partial IntPtr GBytesGetData(IntPtr bytes, out UIntPtr size);
+
+    [LibraryImport(Glib, EntryPoint = "g_bytes_unref")]
+    public static partial void GBytesUnref(IntPtr bytes);
+
+    // ---- GTK3 clipboard set_with_data plumbing (file URI writes) ----
+    //
+    // GtkTargetEntry is a fixed-layout 16-byte struct in C: { char* target; guint flags; guint info; }.
+    // gtk_selection_data_set_uris takes a NULL-terminated char** of URIs. We pin the
+    // get/clear callback delegates and the URI array via a managed wrapper held in a GCHandle.
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GtkTargetEntry
+    {
+        public IntPtr Target; // UTF-8 char*
+        public uint Flags;
+        public uint Info;
+    }
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_selection_data_set_uris")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool SelectionDataSetUris(IntPtr selectionData, IntPtr uris);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_selection_data_set", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial void SelectionDataSet(IntPtr selectionData, IntPtr type, int format, IntPtr data, int length);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_targets_include_uri")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool TargetsIncludeUri(IntPtr targets, int nTargets);
+
+    // ---- GTK4 clipboard content provider (image + file writes) ----
+    //
+    // gdk_content_provider_new_for_bytes installs a single-format provider; the
+    // returned provider owns a ref to the supplied GBytes. gdk_clipboard_set_content
+    // installs the provider on the clipboard and takes its own ref.
+
+    [LibraryImport(Gtk4, EntryPoint = "gdk_content_provider_new_for_bytes", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial IntPtr Gdk4ContentProviderNewForBytes(string mimeType, IntPtr bytes);
+
+    [LibraryImport(Gtk4, EntryPoint = "gdk_clipboard_set_content")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool Gdk4ClipboardSetContent(IntPtr clipboard, IntPtr provider);
+
+    // ---- GTK4 clipboard read paths (image + file URIs) ----
+    //
+    // gdk_clipboard_read_async accepts a NULL-terminated array of MIME types
+    // and asynchronously hands back a GInputStream once the selection owner
+    // responds. The texture variant uses GdkTexture directly so we can serialize
+    // back to PNG via gdk_texture_save_to_png_bytes.
+
+    [LibraryImport(Gtk4, EntryPoint = "gdk_clipboard_read_async")]
+    public static partial void Gdk4ClipboardReadAsync(IntPtr clipboard, IntPtr mimeTypes, int ioPriority, IntPtr cancellable, IntPtr callback, IntPtr userData);
+
+    [LibraryImport(Gtk4, EntryPoint = "gdk_clipboard_read_finish")]
+    public static partial IntPtr Gdk4ClipboardReadFinish(IntPtr clipboard, IntPtr result, IntPtr outMimeType, IntPtr error);
+
+    [LibraryImport(Gtk4, EntryPoint = "gdk_clipboard_read_texture_async")]
+    public static partial void Gdk4ClipboardReadTextureAsync(IntPtr clipboard, IntPtr cancellable, IntPtr callback, IntPtr userData);
+
+    [LibraryImport(Gtk4, EntryPoint = "gdk_clipboard_read_texture_finish")]
+    public static partial IntPtr Gdk4ClipboardReadTextureFinish(IntPtr clipboard, IntPtr result, IntPtr error);
+
+    [LibraryImport(Gtk4, EntryPoint = "gdk_texture_save_to_png_bytes")]
+    public static partial IntPtr Gdk4TextureSaveToPngBytes(IntPtr texture);
+
+    // GInputStream helpers from libgio: read_all blocks until EOF or the buffer
+    // is filled, returning the count via the out parameter.
+    [LibraryImport("libgio-2.0.so.0", EntryPoint = "g_input_stream_read_all")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool GInputStreamReadAll(IntPtr stream, IntPtr buffer, UIntPtr count, out UIntPtr bytesRead, IntPtr cancellable, IntPtr error);
+
+    [LibraryImport("libgio-2.0.so.0", EntryPoint = "g_input_stream_close")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool GInputStreamClose(IntPtr stream, IntPtr cancellable, IntPtr error);
+
     // ---- Dialog APIs (GTK3-only; GTK4 replaces these with the GtkFileDialog async APIs) ----
     public const int ResponseAccept = -3;
     public const int ResponseCancel = -6;

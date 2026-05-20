@@ -590,7 +590,7 @@ internal sealed class WebKitGtkPlatform : IPlatform, IPlatformServices
 
     byte[] IPlatformServices.ReadClipboardImage()
     {
-        if (Gtk.IsGtk4) throw new UnsupportedServiceException("Image clipboard access on GTK4 requires the GdkClipboard ContentProvider binding (not yet ported)");
+        if (Gtk.IsGtk4) return Gtk4ClipboardReadImage();
         var atom = Gtk.AtomIntern("CLIPBOARD", false);
         var clipboard = Gtk.ClipboardGet(atom);
         if (clipboard == IntPtr.Zero) return Array.Empty<byte>();
@@ -613,7 +613,7 @@ internal sealed class WebKitGtkPlatform : IPlatform, IPlatformServices
 
     void IPlatformServices.WriteClipboardImage(ReadOnlySpan<byte> bytes)
     {
-        if (Gtk.IsGtk4) throw new UnsupportedServiceException("Image clipboard access on GTK4 requires the GdkClipboard ContentProvider binding (not yet ported)");
+        if (Gtk.IsGtk4) { Gtk4ClipboardWriteImage(bytes); return; }
         if (bytes.IsEmpty) return;
         var loader = Gtk.GdkPixbufLoaderNew();
         if (loader == IntPtr.Zero) throw new UnsupportedServiceException("gdk_pixbuf_loader_new failed");
@@ -649,7 +649,7 @@ internal sealed class WebKitGtkPlatform : IPlatform, IPlatformServices
 
     IReadOnlyList<string> IPlatformServices.ReadClipboardFiles()
     {
-        if (Gtk.IsGtk4) throw new UnsupportedServiceException("Clipboard access on GTK4 requires the GdkClipboard binding (not yet ported)");
+        if (Gtk.IsGtk4) return Gtk4ClipboardReadFiles();
         var atom = Gtk.AtomIntern("CLIPBOARD", false);
         var clipboard = Gtk.ClipboardGet(atom);
         if (clipboard == IntPtr.Zero) return Array.Empty<string>();
@@ -679,5 +679,362 @@ internal sealed class WebKitGtkPlatform : IPlatform, IPlatformServices
             return paths;
         }
         finally { Gtk.StringArrayFree(arr); }
+    }
+
+    void IPlatformServices.WriteClipboardFiles(IReadOnlyList<string> paths)
+    {
+        if (paths is null || paths.Count == 0) return;
+        if (Gtk.IsGtk4) { Gtk4ClipboardWriteFiles(paths); return; }
+        Gtk3ClipboardWriteFiles(paths);
+    }
+
+    // ---- GTK3 file write: gtk_clipboard_set_with_data ----
+    //
+    // We pin the URI list + delegates in a GCHandle-owned state object so the
+    // clipboard can call back into us until another app takes the selection
+    // (which triggers `clear_func`). `gtk_clipboard_store` then snapshots the
+    // current contents so they survive process exit.
+
+    private delegate void ClipboardGetFunc(IntPtr clipboard, IntPtr selectionData, uint info, IntPtr userData);
+    private delegate void ClipboardClearFunc(IntPtr clipboard, IntPtr userData);
+    private static readonly ClipboardGetFunc _clipboardGetUris = OnClipboardGetUris;
+    private static readonly ClipboardClearFunc _clipboardClearUris = OnClipboardClearUris;
+
+    private sealed class FileClipboardState
+    {
+        public IntPtr UriArray;      // gchar** (NULL-terminated, malloc'd via Marshal)
+        public IntPtr TargetString;  // UTF-8 "text/uri-list" string for the GtkTargetEntry
+        public GCHandle Self;
+    }
+
+    private static void Gtk3ClipboardWriteFiles(IReadOnlyList<string> paths)
+    {
+        var atom = Gtk.AtomIntern("CLIPBOARD", false);
+        var clipboard = Gtk.ClipboardGet(atom);
+        if (clipboard == IntPtr.Zero) return;
+
+        var state = new FileClipboardState();
+        state.UriArray = BuildUriArray(paths);
+        state.TargetString = Marshal.StringToCoTaskMemUTF8("text/uri-list");
+        state.Self = GCHandle.Alloc(state);
+
+        // GtkTargetEntry { char* target; guint flags; guint info; }
+        var target = new Gtk.GtkTargetEntry { Target = state.TargetString, Flags = 0, Info = 0 };
+        var entriesSize = Marshal.SizeOf<Gtk.GtkTargetEntry>();
+        var entriesPtr = Marshal.AllocHGlobal(entriesSize);
+        try
+        {
+            Marshal.StructureToPtr(target, entriesPtr, false);
+            var getFunc = Marshal.GetFunctionPointerForDelegate(_clipboardGetUris);
+            var clearFunc = Marshal.GetFunctionPointerForDelegate(_clipboardClearUris);
+            var ok = Gtk.ClipboardSetWithData(clipboard, entriesPtr, 1, getFunc, clearFunc, GCHandle.ToIntPtr(state.Self));
+            if (ok == 0)
+            {
+                // set_with_data returns FALSE only when it couldn't take ownership.
+                // The clear callback won't fire — release the state here.
+                FreeFileClipboardState(state);
+                throw new UnsupportedServiceException("gtk_clipboard_set_with_data refused to take ownership");
+            }
+            // Ask the clipboard manager to persist our contents past process exit
+            // (best-effort — `gtk_clipboard_store` is a no-op if no manager is running).
+            Gtk.ClipboardStore(clipboard);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(entriesPtr);
+        }
+    }
+
+    private static void OnClipboardGetUris(IntPtr clipboard, IntPtr selectionData, uint info, IntPtr userData)
+    {
+        try
+        {
+            var handle = GCHandle.FromIntPtr(userData);
+            if (handle.Target is FileClipboardState state && state.UriArray != IntPtr.Zero)
+            {
+                Gtk.SelectionDataSetUris(selectionData, state.UriArray);
+            }
+        }
+        catch
+        {
+            // Best-effort: a missing/disposed state means the selection request
+            // arrived after `clear_func` already fired. GTK tolerates an empty response.
+        }
+    }
+
+    private static void OnClipboardClearUris(IntPtr clipboard, IntPtr userData)
+    {
+        try
+        {
+            var handle = GCHandle.FromIntPtr(userData);
+            if (handle.Target is FileClipboardState state) FreeFileClipboardState(state);
+        }
+        catch { /* best-effort */ }
+    }
+
+    private static void FreeFileClipboardState(FileClipboardState state)
+    {
+        if (state.UriArray != IntPtr.Zero) { FreeUriArray(state.UriArray); state.UriArray = IntPtr.Zero; }
+        if (state.TargetString != IntPtr.Zero) { Marshal.FreeCoTaskMem(state.TargetString); state.TargetString = IntPtr.Zero; }
+        if (state.Self.IsAllocated) state.Self.Free();
+    }
+
+    private static IntPtr BuildUriArray(IReadOnlyList<string> paths)
+    {
+        // Allocate a `gchar*[paths.Count + 1]` (NULL-terminated), with each
+        // slot pointing at a CoTaskMem UTF-8 buffer holding the file:// URI.
+        var array = Marshal.AllocHGlobal(IntPtr.Size * (paths.Count + 1));
+        for (var i = 0; i < paths.Count; i++)
+        {
+            var uri = ToFileUri(paths[i]);
+            Marshal.WriteIntPtr(array, i * IntPtr.Size, Marshal.StringToCoTaskMemUTF8(uri));
+        }
+        Marshal.WriteIntPtr(array, paths.Count * IntPtr.Size, IntPtr.Zero);
+        return array;
+    }
+
+    private static void FreeUriArray(IntPtr array)
+    {
+        if (array == IntPtr.Zero) return;
+        var i = 0;
+        while (true)
+        {
+            var p = Marshal.ReadIntPtr(array, i * IntPtr.Size);
+            if (p == IntPtr.Zero) break;
+            Marshal.FreeCoTaskMem(p);
+            i++;
+        }
+        Marshal.FreeHGlobal(array);
+    }
+
+    private static string ToFileUri(string pathOrUri)
+    {
+        if (pathOrUri.Contains("://", StringComparison.Ordinal)) return pathOrUri;
+        // System.Uri's file-URI escaping matches the RFC 3986 percent-encoding
+        // that GTK consumers (Nautilus, etc.) expect.
+        return new Uri(Path.GetFullPath(pathOrUri)).AbsoluteUri;
+    }
+
+    // ---- GTK4 clipboard: image read/write, file read/write ----
+
+    private static void Gtk4ClipboardWriteImage(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty) return;
+        var clipboard = Gtk4DefaultClipboard();
+        if (clipboard == IntPtr.Zero) throw new UnsupportedServiceException("Clipboard requires a default GdkDisplay");
+        Gtk4PublishBytesProvider(clipboard, "image/png", bytes);
+    }
+
+    private static byte[] Gtk4ClipboardReadImage()
+    {
+        var clipboard = Gtk4DefaultClipboard();
+        if (clipboard == IntPtr.Zero) return Array.Empty<byte>();
+
+        var state = new Gtk4ReadState();
+        var handle = GCHandle.Alloc(state);
+        try
+        {
+            var cb = Marshal.GetFunctionPointerForDelegate(_gtk4ReadTextureDone);
+            Gtk.Gdk4ClipboardReadTextureAsync(clipboard, IntPtr.Zero, cb, GCHandle.ToIntPtr(handle));
+            while (!state.Done) Gtk.MainContextIteration(IntPtr.Zero, true);
+            return state.Bytes ?? Array.Empty<byte>();
+        }
+        finally
+        {
+            handle.Free();
+        }
+    }
+
+    private static void Gtk4ClipboardWriteFiles(IReadOnlyList<string> paths)
+    {
+        var clipboard = Gtk4DefaultClipboard();
+        if (clipboard == IntPtr.Zero) throw new UnsupportedServiceException("Clipboard requires a default GdkDisplay");
+
+        // text/uri-list is CRLF-joined per RFC 2483 with a trailing CRLF.
+        var sb = new System.Text.StringBuilder();
+        foreach (var p in paths)
+        {
+            sb.Append(ToFileUri(p));
+            sb.Append("\r\n");
+        }
+        var payload = System.Text.Encoding.UTF8.GetBytes(sb.ToString());
+        Gtk4PublishBytesProvider(clipboard, "text/uri-list", payload);
+    }
+
+    private static IReadOnlyList<string> Gtk4ClipboardReadFiles()
+    {
+        var clipboard = Gtk4DefaultClipboard();
+        if (clipboard == IntPtr.Zero) return Array.Empty<string>();
+
+        // gdk_clipboard_read_async expects a NULL-terminated `const char**` of
+        // candidate MIME types; the first one the selection owner supports wins.
+        var mime1 = Marshal.StringToCoTaskMemUTF8("text/uri-list");
+        var mimes = Marshal.AllocHGlobal(IntPtr.Size * 2);
+        Marshal.WriteIntPtr(mimes, 0, mime1);
+        Marshal.WriteIntPtr(mimes, IntPtr.Size, IntPtr.Zero);
+
+        var state = new Gtk4ReadState();
+        var handle = GCHandle.Alloc(state);
+        try
+        {
+            var cb = Marshal.GetFunctionPointerForDelegate(_gtk4ReadStreamDone);
+            // G_PRIORITY_DEFAULT == 0
+            Gtk.Gdk4ClipboardReadAsync(clipboard, mimes, 0, IntPtr.Zero, cb, GCHandle.ToIntPtr(handle));
+            while (!state.Done) Gtk.MainContextIteration(IntPtr.Zero, true);
+
+            if (state.Bytes is null || state.Bytes.Length == 0) return Array.Empty<string>();
+            return ParseUriList(System.Text.Encoding.UTF8.GetString(state.Bytes));
+        }
+        finally
+        {
+            handle.Free();
+            Marshal.FreeCoTaskMem(mime1);
+            Marshal.FreeHGlobal(mimes);
+        }
+    }
+
+    private static IReadOnlyList<string> ParseUriList(string body)
+    {
+        var paths = new List<string>();
+        foreach (var rawLine in body.Split('\n'))
+        {
+            var line = rawLine.TrimEnd('\r').Trim();
+            if (line.Length == 0 || line[0] == '#') continue; // RFC 2483 comments
+            if (line.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                try { paths.Add(Uri.UnescapeDataString(new Uri(line).LocalPath)); }
+                catch { paths.Add(line); }
+            }
+            else
+            {
+                paths.Add(line);
+            }
+        }
+        return paths;
+    }
+
+    private static void Gtk4PublishBytesProvider(IntPtr clipboard, string mimeType, ReadOnlySpan<byte> bytes)
+    {
+        IntPtr raw = Marshal.AllocHGlobal(bytes.Length);
+        IntPtr gbytes = IntPtr.Zero;
+        IntPtr provider = IntPtr.Zero;
+        try
+        {
+            unsafe
+            {
+                fixed (byte* src = bytes)
+                    Buffer.MemoryCopy(src, (void*)raw, bytes.Length, bytes.Length);
+            }
+            gbytes = Gtk.GBytesNew(raw, (UIntPtr)(uint)bytes.Length);
+            if (gbytes == IntPtr.Zero) throw new UnsupportedServiceException("g_bytes_new failed");
+            provider = Gtk.Gdk4ContentProviderNewForBytes(mimeType, gbytes);
+            if (provider == IntPtr.Zero) throw new UnsupportedServiceException($"gdk_content_provider_new_for_bytes failed for {mimeType}");
+            if (!Gtk.Gdk4ClipboardSetContent(clipboard, provider))
+                throw new UnsupportedServiceException("gdk_clipboard_set_content rejected provider");
+        }
+        finally
+        {
+            // The clipboard / provider both take their own refs on the GBytes,
+            // and the provider holds the only reference we care about — drop ours.
+            if (provider != IntPtr.Zero) Gtk.GObjectUnref(provider);
+            if (gbytes != IntPtr.Zero) Gtk.GBytesUnref(gbytes);
+            Marshal.FreeHGlobal(raw);
+        }
+    }
+
+    private sealed class Gtk4ReadState
+    {
+        public bool Done;
+        public byte[]? Bytes;
+    }
+
+    private static readonly GAsyncReadyCallback _gtk4ReadTextureDone = OnGtk4ReadTextureDone;
+    private static readonly GAsyncReadyCallback _gtk4ReadStreamDone = OnGtk4ReadStreamDone;
+
+    private static void OnGtk4ReadTextureDone(IntPtr source, IntPtr result, IntPtr userData)
+    {
+        Gtk4ReadState? state = null;
+        try
+        {
+            var handle = GCHandle.FromIntPtr(userData);
+            state = handle.Target as Gtk4ReadState;
+            if (state is null) return;
+            var texture = Gtk.Gdk4ClipboardReadTextureFinish(source, result, IntPtr.Zero);
+            if (texture == IntPtr.Zero) return;
+            try
+            {
+                var pngBytes = Gtk.Gdk4TextureSaveToPngBytes(texture);
+                if (pngBytes == IntPtr.Zero) return;
+                try
+                {
+                    var data = Gtk.GBytesGetData(pngBytes, out var size);
+                    if (data == IntPtr.Zero || size == UIntPtr.Zero) return;
+                    var buf = new byte[(int)(uint)size];
+                    Marshal.Copy(data, buf, 0, buf.Length);
+                    state.Bytes = buf;
+                }
+                finally { Gtk.GBytesUnref(pngBytes); }
+            }
+            finally { Gtk.GObjectUnref(texture); }
+        }
+        catch { /* best-effort */ }
+        finally
+        {
+            if (state is not null) state.Done = true;
+        }
+    }
+
+    private static void OnGtk4ReadStreamDone(IntPtr source, IntPtr result, IntPtr userData)
+    {
+        Gtk4ReadState? state = null;
+        try
+        {
+            var handle = GCHandle.FromIntPtr(userData);
+            state = handle.Target as Gtk4ReadState;
+            if (state is null) return;
+            var stream = Gtk.Gdk4ClipboardReadFinish(source, result, IntPtr.Zero, IntPtr.Zero);
+            if (stream == IntPtr.Zero) return;
+            try
+            {
+                state.Bytes = ReadAllSync(stream);
+            }
+            finally
+            {
+                Gtk.GInputStreamClose(stream, IntPtr.Zero, IntPtr.Zero);
+                Gtk.GObjectUnref(stream);
+            }
+        }
+        catch { /* best-effort */ }
+        finally
+        {
+            if (state is not null) state.Done = true;
+        }
+    }
+
+    private static byte[] ReadAllSync(IntPtr stream)
+    {
+        // Drain the GInputStream in chunks; the read_all helper is blocking
+        // but cooperates with the main context that the caller is already pumping.
+        const int Chunk = 8192;
+        var buffer = Marshal.AllocHGlobal(Chunk);
+        try
+        {
+            using var ms = new MemoryStream();
+            while (true)
+            {
+                if (!Gtk.GInputStreamReadAll(stream, buffer, (UIntPtr)Chunk, out var got, IntPtr.Zero, IntPtr.Zero)) break;
+                var n = (int)(uint)got;
+                if (n <= 0) break;
+                var chunk = new byte[n];
+                Marshal.Copy(buffer, chunk, 0, n);
+                ms.Write(chunk, 0, n);
+                if (n < Chunk) break;
+            }
+            return ms.ToArray();
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
     }
 }

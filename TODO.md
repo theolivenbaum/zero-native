@@ -389,19 +389,23 @@ complete), but they're partial-coverage edges callers can hit. Each is
 documented at the throw site with the `UnsupportedServiceException` message
 so consumers know to expect them.
 
-- **Linux file-clipboard writes** (`IPlatformServices.WriteClipboardFiles`).
-  Read is wired on GTK3 via `gtk_clipboard_wait_for_uris`; write would
-  require a target-providing source. macOS and Windows write file lists
-  today.
-- **Linux image clipboard on GTK4.** GTK3 reads `gtk_clipboard_wait_for_image`
-  and writes via `gdk_pixbuf_loader_*` + `gtk_clipboard_set_image` (PNG
-  round-trip, matching the macOS `public.png` and Windows `CF_DIB` paths).
-  The GTK4 path still throws — porting it needs a `GdkContentProvider` for
-  writes and `gdk_clipboard_read_async("image/png", ...)` for reads.
-- **GTK4 file-clipboard reads.** GTK3 uses
-  `gtk_clipboard_wait_for_uris`; the GTK4 binding for content-provider
-  file lists is not yet ported, so `ReadClipboardFiles` throws on GTK4.
-  Text read/write works on both ABIs.
+- [x] **Linux file-clipboard writes** (`IPlatformServices.WriteClipboardFiles`).
+  GTK3 now serves `text/uri-list` via `gtk_clipboard_set_with_data` with a
+  pinned `GtkClipboardGetFunc` that hands the URI array to
+  `gtk_selection_data_set_uris`. GTK4 publishes a
+  `gdk_content_provider_new_for_bytes("text/uri-list", ...)` provider via
+  `gdk_clipboard_set_content`. macOS and Windows already wrote file lists
+  before; Linux read+write parity is now in place across both ABIs.
+- [x] **Linux image clipboard on GTK4.** GTK3 read/write via
+  `gtk_clipboard_wait_for_image` + `gdk_pixbuf_loader_*` is unchanged.
+  GTK4 now reads via `gdk_clipboard_read_texture_async` + serializing the
+  returned `GdkTexture` through `gdk_texture_save_to_png_bytes`, and
+  writes via `gdk_content_provider_new_for_bytes("image/png", ...)` +
+  `gdk_clipboard_set_content`. Both ABIs round-trip PNG bytes.
+- [x] **GTK4 file-clipboard reads.** Implemented via
+  `gdk_clipboard_read_async` with a `text/uri-list` MIME filter; the
+  returned `GInputStream` is drained through `g_input_stream_read_all`
+  and parsed (RFC 2483, `#` comment lines skipped).
 - **CEF window frame on Wayland / non-X11 Linux.** CEF popup-style hosting
   exposes `GetWindowHandle()` per-OS: HWND on Windows, `NSView*` on macOS,
   and an X11 XID on Linux. The CEF host now bridges these to native

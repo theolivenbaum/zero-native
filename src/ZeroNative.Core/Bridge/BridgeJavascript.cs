@@ -29,8 +29,53 @@ public static class BridgeJavascript
   var pending = Object.create(null);
   var seq = 0;
 
+  // Binary envelope convention shared with the .NET BridgeBinary helper:
+  //   {{ ""$zn"": ""bytes"", ""b64"": ""<base64>"" }}
+  // `encodeBinary` rewrites outbound Uint8Array/ArrayBuffer values into the
+  // envelope before JSON.stringify; `reviveBinary` turns envelopes found in an
+  // inbound result back into real Uint8Array values. Both walk nested objects
+  // and arrays so binary may appear anywhere in a payload.
+  function toBase64(bytes) {{
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }}
+  function fromBase64(b64) {{
+    var bin = atob(b64);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }}
+  function encodeBinary(value) {{
+    if (value === null || value === undefined) return value;
+    if (value instanceof Uint8Array) return {{ $zn: 'bytes', b64: toBase64(value) }};
+    if (value instanceof ArrayBuffer) return {{ $zn: 'bytes', b64: toBase64(new Uint8Array(value)) }};
+    if (ArrayBuffer.isView(value)) return {{ $zn: 'bytes', b64: toBase64(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)) }};
+    if (Array.isArray(value)) {{
+      var arr = new Array(value.length);
+      for (var i = 0; i < value.length; i++) arr[i] = encodeBinary(value[i]);
+      return arr;
+    }}
+    if (typeof value === 'object') {{
+      var obj = {{}};
+      for (var k in value) {{ if (Object.prototype.hasOwnProperty.call(value, k)) obj[k] = encodeBinary(value[k]); }}
+      return obj;
+    }}
+    return value;
+  }}
+  function reviveBinary(value) {{
+    if (value === null || value === undefined || typeof value !== 'object') return value;
+    if (value.$zn === 'bytes' && typeof value.b64 === 'string') return fromBase64(value.b64);
+    if (Array.isArray(value)) {{
+      for (var i = 0; i < value.length; i++) value[i] = reviveBinary(value[i]);
+      return value;
+    }}
+    for (var k in value) {{ if (Object.prototype.hasOwnProperty.call(value, k)) value[k] = reviveBinary(value[k]); }}
+    return value;
+  }}
+
   function post(message) {{
-    var payload = JSON.stringify(message);
+    var payload = JSON.stringify(encodeBinary(message));
     {SendSnippet(channel)}
   }}
 
@@ -47,7 +92,7 @@ public static class BridgeJavascript
     var entry = pending[response.id];
     if (!entry) return;
     delete pending[response.id];
-    if (response.ok) entry.resolve(response.result);
+    if (response.ok) entry.resolve(reviveBinary(response.result));
     else entry.reject(Object.assign(new Error(response.error && response.error.message || 'Bridge error'), {{ code: response.error && response.error.code }}));
   }};
 

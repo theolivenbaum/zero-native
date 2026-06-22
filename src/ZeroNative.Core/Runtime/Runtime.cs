@@ -310,6 +310,19 @@ public sealed class Runtime
         Invalidated = true;
     }
 
+    /// <summary>
+    /// Returns the raw rendering surface for <paramref name="windowId"/> so callers can
+    /// hand the native handle (and, on X11/Wayland, the display pointer) into a WebGPU
+    /// surface descriptor. Throws <see cref="WindowNotFoundException"/> when the runtime
+    /// has no such window, and otherwise delegates to the platform — which may itself
+    /// raise <see cref="WindowNotFoundException"/> or <see cref="UnsupportedServiceException"/>.
+    /// </summary>
+    public Surface GetWindowSurface(ulong windowId)
+    {
+        if (FindWindowIndexById(windowId) < 0) throw new WindowNotFoundException();
+        return Options.Platform.Services.GetWindowSurface(windowId);
+    }
+
     public void EmitWindowEvent(ulong windowId, string name, string detailJson)
     {
         if (!Bridge.Bridge.IsValidJsonValue(detailJson))

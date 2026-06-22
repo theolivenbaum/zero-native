@@ -146,6 +146,17 @@ public interface IPlatformServices
 
     void EmitWindowEvent(ulong windowId, string eventName, string detailJson)
         => throw new UnsupportedServiceException();
+
+    /// <summary>
+    /// Returns the raw rendering surface for <paramref name="windowId"/> for WebGPU
+    /// (or other GPU) interop. The returned <see cref="Surface.NativeHandle"/> +
+    /// <see cref="Surface.HandleKind"/> (plus <see cref="Surface.DisplayHandle"/> on
+    /// X11/Wayland) describe the per-window native handle that a WebGPU surface
+    /// descriptor consumes. Implementations throw <see cref="WindowNotFoundException"/>
+    /// for unknown ids and <see cref="UnsupportedServiceException"/> when the backend
+    /// cannot expose a usable handle (e.g. an off-screen or not-yet-created window).
+    /// </summary>
+    Surface GetWindowSurface(ulong windowId) => throw new UnsupportedServiceException();
 }
 
 /// <summary>

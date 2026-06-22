@@ -189,12 +189,56 @@ public sealed record AppInfo
     }
 }
 
+/// <summary>
+/// Identifies what kind of raw rendering handle a <see cref="Surface.NativeHandle"/>
+/// carries, so a GPU consumer (e.g. WebGPU/wgpu) can build the right
+/// platform-specific surface descriptor.
+/// </summary>
+public enum SurfaceHandleKind
+{
+    /// <summary>Handle kind is unspecified or not resolvable on this backend.</summary>
+    Unknown = 0,
+
+    /// <summary>Win32 top-level window handle (<c>HWND</c>).</summary>
+    Win32Hwnd,
+
+    /// <summary>AppKit content view pointer (<c>NSView*</c>).</summary>
+    AppKitNSView,
+
+    /// <summary>X11 window XID. <see cref="Surface.DisplayHandle"/> carries the X11 <c>Display*</c> when available.</summary>
+    X11Window,
+
+    /// <summary>Wayland <c>wl_surface*</c>. <see cref="Surface.DisplayHandle"/> carries the <c>wl_display*</c> when available.</summary>
+    Wayland,
+
+    /// <summary>CEF native window handle (per-OS: <c>HWND</c>, <c>NSView*</c>, or X11 window).</summary>
+    CefWindow,
+}
+
 public sealed record Surface
 {
     public ulong Id { get; init; } = 1;
     public SizeF Size { get; init; } = new(640, 360);
     public float ScaleFactor { get; init; } = 1;
+
+    /// <summary>
+    /// The raw rendering handle for this window's surface. Interpret it according to
+    /// <see cref="HandleKind"/>. Hand this (plus <see cref="DisplayHandle"/> on X11/Wayland)
+    /// into a WebGPU surface descriptor for GPU interop. <see cref="IntPtr.Zero"/> when
+    /// the backend hasn't created a native window yet or doesn't expose one.
+    /// </summary>
     public IntPtr NativeHandle { get; init; } = IntPtr.Zero;
+
+    /// <summary>How <see cref="NativeHandle"/> should be interpreted.</summary>
+    public SurfaceHandleKind HandleKind { get; init; } = SurfaceHandleKind.Unknown;
+
+    /// <summary>
+    /// Secondary handle required by some windowing systems to fully describe a surface:
+    /// the X11 <c>Display*</c> for <see cref="SurfaceHandleKind.X11Window"/> or the
+    /// <c>wl_display*</c> for <see cref="SurfaceHandleKind.Wayland"/>. <see cref="IntPtr.Zero"/>
+    /// for handle kinds that need no companion (Win32, AppKit) or when not readily available.
+    /// </summary>
+    public IntPtr DisplayHandle { get; init; } = IntPtr.Zero;
 }
 
 public sealed record BridgeMessage(string Bytes, string Origin = "", ulong WindowId = 1);

@@ -435,6 +435,20 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
 
     void IPlatformServices.ConfigureSecurityPolicy(SecurityPolicy policy) => _policy = policy;
 
+    Surface IPlatformServices.GetWindowSurface(ulong windowId)
+    {
+        var hwnd = ResolveHwnd(windowId);
+        var (_, _, w, h) = Win32.GetWindowFrame(hwnd);
+        return Surface with
+        {
+            Id = windowId,
+            Size = new ZeroNative.Primitives.SizeF(w, h),
+            ScaleFactor = _scaleFactor,
+            NativeHandle = hwnd,
+            HandleKind = SurfaceHandleKind.Win32Hwnd,
+        };
+    }
+
     void IPlatformServices.EmitWindowEvent(ulong windowId, string eventName, string detailJson)
     {
         if (_webView is null) return;

@@ -772,6 +772,97 @@ internal static partial class Gtk
 
     [LibraryImport(Gtk3, EntryPoint = "gtk_window_set_geometry_hints")]
     public static partial void Gtk3WindowSetGeometryHints(IntPtr window, IntPtr geometryWidget, ref GdkGeometry geometry, int geomMask);
+
+    // ---- Native rendering-surface resolution (GTK3 only) ----
+    //
+    // WebGPU interop needs the underlying X11 window XID + Display* or the Wayland
+    // wl_surface* + wl_display*. These live on GTK3's GdkWindow (libgdk-3). GTK4
+    // replaced GdkWindow with GdkSurface and the public XID/wl_surface getters were
+    // removed, so the GTK4 path reports the kind as Unknown for the caller to handle.
+
+    private const string Gdk3 = "libgdk-3.so.0";
+
+    /// <summary>Identifies which GDK backend is active for native-handle resolution.</summary>
+    public enum GdkBackend { Unknown, X11, Wayland }
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_get_window")]
+    private static partial IntPtr Gtk3WidgetGetWindow(IntPtr widget);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_get_display")]
+    private static partial IntPtr Gtk3WidgetGetDisplay(IntPtr widget);
+
+    [LibraryImport(Gdk3, EntryPoint = "gdk_x11_window_get_xid")]
+    private static partial nuint GdkX11WindowGetXid(IntPtr gdkWindow);
+
+    [LibraryImport(Gdk3, EntryPoint = "gdk_x11_display_get_xdisplay")]
+    private static partial IntPtr GdkX11DisplayGetXDisplay(IntPtr gdkDisplay);
+
+    [LibraryImport(Gdk3, EntryPoint = "gdk_wayland_window_get_wl_surface")]
+    private static partial IntPtr GdkWaylandWindowGetWlSurface(IntPtr gdkWindow);
+
+    [LibraryImport(Gdk3, EntryPoint = "gdk_wayland_display_get_wl_display")]
+    private static partial IntPtr GdkWaylandDisplayGetWlDisplay(IntPtr gdkDisplay);
+
+    [LibraryImport(GObject, EntryPoint = "g_type_name")]
+    private static partial IntPtr GTypeName(nuint type);
+
+    /// <summary>
+    /// Reads <c>G_OBJECT_TYPE</c> for <paramref name="instance"/> by chasing the GTypeInstance
+    /// → GTypeClass → GType chain, then resolves the registered type name.
+    /// </summary>
+    private static string GObjectTypeName(IntPtr instance)
+    {
+        if (instance == IntPtr.Zero) return "";
+        // GTypeInstance: { GTypeClass *g_class; ... }; GTypeClass: { GType g_type; ... }.
+        var gClass = Marshal.ReadIntPtr(instance);
+        if (gClass == IntPtr.Zero) return "";
+        var gtype = (nuint)Marshal.ReadIntPtr(gClass);
+        var namePtr = GTypeName(gtype);
+        return namePtr == IntPtr.Zero ? "" : Marshal.PtrToStringUTF8(namePtr) ?? "";
+    }
+
+    /// <summary>Detects the active GDK backend for <paramref name="widget"/> (GTK3 only).</summary>
+    public static GdkBackend DetectBackend(IntPtr widget)
+    {
+        if (s_abi == GtkAbi.Four || widget == IntPtr.Zero) return GdkBackend.Unknown;
+        var display = Gtk3WidgetGetDisplay(widget);
+        var typeName = GObjectTypeName(display);
+        if (typeName.Contains("X11", StringComparison.Ordinal)) return GdkBackend.X11;
+        if (typeName.Contains("Wayland", StringComparison.Ordinal)) return GdkBackend.Wayland;
+        return GdkBackend.Unknown;
+    }
+
+    /// <summary>
+    /// Resolves the native rendering handle for a realized GTK3 widget. Returns the X11
+    /// XID (with the X11 <c>Display*</c> in <paramref name="displayHandle"/>) or the Wayland
+    /// <c>wl_surface*</c> (with the <c>wl_display*</c>). Returns <see cref="GdkBackend.Unknown"/>
+    /// when the widget is unrealized, on GTK4, or under an unrecognized backend.
+    /// </summary>
+    public static GdkBackend GetNativeSurface(IntPtr widget, out IntPtr handle, out IntPtr displayHandle)
+    {
+        handle = IntPtr.Zero;
+        displayHandle = IntPtr.Zero;
+        if (s_abi == GtkAbi.Four || widget == IntPtr.Zero) return GdkBackend.Unknown;
+
+        var gdkWindow = Gtk3WidgetGetWindow(widget);
+        if (gdkWindow == IntPtr.Zero) return GdkBackend.Unknown; // not realized yet
+
+        var backend = DetectBackend(widget);
+        var display = Gtk3WidgetGetDisplay(widget);
+        switch (backend)
+        {
+            case GdkBackend.X11:
+                handle = (IntPtr)(long)GdkX11WindowGetXid(gdkWindow);
+                if (display != IntPtr.Zero) displayHandle = GdkX11DisplayGetXDisplay(display);
+                return GdkBackend.X11;
+            case GdkBackend.Wayland:
+                handle = GdkWaylandWindowGetWlSurface(gdkWindow);
+                if (display != IntPtr.Zero) displayHandle = GdkWaylandDisplayGetWlDisplay(display);
+                return GdkBackend.Wayland;
+            default:
+                return GdkBackend.Unknown;
+        }
+    }
 }
 
 [SupportedOSPlatform("linux")]

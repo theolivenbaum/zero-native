@@ -36,4 +36,20 @@ public class BridgeJavascriptTests
         Assert.Contains("zero-native.window.create", js);
         Assert.Contains("zero-native.dialog.openFile", js);
     }
+
+    [Fact]
+    public void Build_IncludesBinaryEnvelopeHelpers()
+    {
+        var js = BridgeJavascript.Build(BridgeJavascript.Channel.ChromeWebView);
+        // Outbound serialization of typed arrays into the envelope.
+        Assert.Contains("function encodeBinary", js);
+        Assert.Contains("value instanceof Uint8Array", js);
+        Assert.Contains("value instanceof ArrayBuffer", js);
+        Assert.Contains("$zn: 'bytes'", js);
+        // Outbound payloads are run through encodeBinary before stringify.
+        Assert.Contains("JSON.stringify(encodeBinary(message))", js);
+        // Inbound results are revived back into Uint8Array.
+        Assert.Contains("function reviveBinary", js);
+        Assert.Contains("entry.resolve(reviveBinary(response.result))", js);
+    }
 }

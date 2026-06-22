@@ -94,15 +94,24 @@ zero-native user expects out of the box; **P1** = important for real apps;
 
 ### P2 — niche / follow-up
 
-- [ ] **Binary bridge payloads (`Uint8Array`).** Deno bindings transfer
-      `Uint8Array` across the boundary. The C# bridge is JSON-string only;
-      add a base64 / typed-array convention (or a side binary channel) so
-      handlers can return binary without manual encoding.
-- [ ] **Framework auto-detection dev presets.** Deno auto-detects Next.js,
-      Vite, Astro, Fresh, SvelteKit, etc. and runs their dev servers with
-      `--hmr`. `ZeroNative.Tooling.DevServer` already wraps an arbitrary
-      dev command + URL; add named presets that fill in the command and
-      ready-probe per framework.
+- [x] **Binary bridge payloads (`Uint8Array`).** **Landed:**
+      `ZeroNative.Core/Bridge/BridgeBinary.cs` defines a tagged envelope
+      `{"$zn":"bytes","b64":"…"}` with `Encode(ReadOnlySpan<byte>)` /
+      `TryDecode` (top-level + `JsonElement` overload) helpers, enforcing
+      `BridgeLimits.MaxResultBytes` so oversize binary surfaces as
+      `payload_too_large`. The `BridgeJavascript` shim now walks outbound
+      payloads (encoding `Uint8Array`/`ArrayBuffer` views) and revives
+      inbound envelopes into real `Uint8Array`, so JS callers transfer binary
+      anywhere in a payload. Fully unit-tested, backward-compatible with
+      existing string/JSON handlers.
+- [x] **Framework auto-detection dev presets.** **Landed:**
+      `ZeroNative.Core/Tooling/DevServerPresets.cs` ships a `DevServerPreset`
+      catalog (Vite, Next.js, Astro, SvelteKit, Nuxt, Remix, Angular, CRA,
+      Deno Fresh) with `For(...)` (command + port + ready-path, with host/port
+      overrides), `Detect(projectDir)` (config-file + `package.json`
+      dependency/script heuristics, AOT-friendly `JsonDocument` parsing), and
+      `OptionsFor`/`StartFor` composition over `DevServer.Start`. Unit-tested
+      across detection and option-shaping cases.
 - [x] **`.AppImage` / Windows installer / macOS `.app` outputs.** Deno builds
       `.app`/`.dmg` (macOS), `.AppImage`/dir (Linux), and a Windows
       launcher dir. **Landed:** `build/ZeroNative.Pack.targets` (shipped in both
@@ -115,10 +124,16 @@ zero-native user expects out of the box; **P1** = important for real apps;
       back to a clear error when `vpk` is missing (or installs it on demand via
       `ZeroNativeVpkAutoInstall`). A raw `.dmg` via `hdiutil` is still a
       follow-up; Velopack's macOS installer covers the common case.
-- [ ] **`getNativeWindow` / WebGPU surface handle.** Deno exposes the raw
-      rendering surface for WebGPU interop. The port exposes
-      `Surface.NativeHandle` for the main window only — extend per-window
-      and document the WebGPU handoff.
+- [x] **`getNativeWindow` / WebGPU surface handle.** **Landed:** `Surface`
+      gained a `SurfaceHandleKind` (`Win32Hwnd`/`AppKitNSView`/`X11Window`/
+      `Wayland`/`CefWindow`/`Unknown`) plus a `DisplayHandle` (X11 `Display*` /
+      Wayland `wl_display*`), and `IPlatformServices.GetWindowSurface(ulong)`
+      (surfaced as `Runtime.GetWindowSurface`) returns the per-window raw
+      handle. Implemented for all four backends: Win32 HWND, macOS contentView
+      `NSView*`, GTK3 X11/Wayland via `gdk_x11`/`gdk_wayland` getters (GTK4
+      throws — the public getters were removed), and CEF `GetWindowHandle()`.
+      `NullPlatform` exposes a per-window surface seam; unit-tested via the
+      Runtime, and the WebGPU handoff is documented in `docs/reference/windows.md`.
 
 ### Backend wiring (native impls of the Core contracts above)
 

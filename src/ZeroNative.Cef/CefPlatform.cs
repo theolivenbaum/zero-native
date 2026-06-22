@@ -349,6 +349,21 @@ public sealed class CefPlatform : IPlatform, IPlatformServices, IDisposable
             CefRuntime.QuitMessageLoop();
     }
 
+    Surface IPlatformServices.GetWindowSurface(ulong windowId)
+    {
+        // ResolveBrowser throws WindowNotFoundException for unknown ids; NativeHandle
+        // additionally throws UnsupportedServiceException when CEF hasn't realized a
+        // native window yet. The handle is per-OS (HWND on Windows, NSView* on macOS,
+        // X11 window on Linux) — surface it as the generic CefWindow kind.
+        var handle = NativeHandle(windowId);
+        return Surface with
+        {
+            Id = windowId,
+            NativeHandle = handle,
+            HandleKind = SurfaceHandleKind.CefWindow,
+        };
+    }
+
     void IPlatformServices.ConfigureSecurityPolicy(SecurityPolicy policy) => _policy = policy;
 
     void IPlatformServices.EmitWindowEvent(ulong windowId, string eventName, string detailJson)

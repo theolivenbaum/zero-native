@@ -464,6 +464,24 @@ internal sealed class WKWebViewPlatform : IPlatform, IPlatformServices
         // marking the view non-inspectable is the closest supported operation.
     }
 
+    Surface IPlatformServices.GetWindowSurface(ulong windowId)
+    {
+        var entry = ResolveWindow(windowId);
+        // The window's contentView is the NSView a WebGPU surface descriptor consumes.
+        // We set the WKWebView as the contentView at creation; query it back so the
+        // handle stays correct even if AppKit substitutes a wrapper view.
+        var contentView = ObjC.MsgSend(entry.NsWindow, ObjC.Sel("contentView"));
+        if (contentView == IntPtr.Zero) contentView = entry.WebView;
+        return Surface with
+        {
+            Id = windowId,
+            Size = new SizeF((float)entry.Frame.Width, (float)entry.Frame.Height),
+            ScaleFactor = entry.ScaleFactor,
+            NativeHandle = contentView,
+            HandleKind = SurfaceHandleKind.AppKitNSView,
+        };
+    }
+
     void IPlatformServices.EmitWindowEvent(ulong windowId, string eventName, string detailJson)
     {
         if (!_windows.TryGetValue(windowId, out var entry)) return;

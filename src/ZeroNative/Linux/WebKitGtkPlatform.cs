@@ -525,6 +525,38 @@ internal sealed class WebKitGtkPlatform : IPlatform, IPlatformServices
         WebKit.InspectorClose(inspector);
     }
 
+    Surface IPlatformServices.GetWindowSurface(ulong windowId)
+    {
+        var widget = ResolveWindow(windowId);
+        if (Gtk.IsGtk4)
+            throw new UnsupportedServiceException(
+                "WebGPU surface handles are not exposed on the GTK4 backend: GTK4 replaced " +
+                "GdkWindow with GdkSurface and removed the public XID / wl_surface getters. " +
+                "Use the GTK3 stack (WebKit2GTK 4.x) for WebGPU interop.");
+
+        var backend = Gtk.GetNativeSurface(widget, out var handle, out var displayHandle);
+        var kind = backend switch
+        {
+            Gtk.GdkBackend.X11 => SurfaceHandleKind.X11Window,
+            Gtk.GdkBackend.Wayland => SurfaceHandleKind.Wayland,
+            _ => throw new UnsupportedServiceException(
+                "Could not resolve a native rendering handle for this window: the GTK widget " +
+                "may not be realized yet, or the GDK backend is unrecognized."),
+        };
+
+        Gtk.WindowGetSize(widget, out var width, out var height);
+        var scale = Gtk.WidgetGetScaleFactor(widget);
+        return Surface with
+        {
+            Id = windowId,
+            Size = new ZeroNative.Primitives.SizeF(width, height),
+            ScaleFactor = scale > 0 ? scale : Surface.ScaleFactor,
+            NativeHandle = handle,
+            DisplayHandle = displayHandle,
+            HandleKind = kind,
+        };
+    }
+
     void IPlatformServices.EmitWindowEvent(ulong windowId, string eventName, string detailJson)
     {
         if (_webView == IntPtr.Zero) return;

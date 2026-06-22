@@ -206,6 +206,29 @@ public sealed class NullPlatform : IPlatform, IPlatformServices
     {
         _windowEvents.Add(new WindowEventRecord(windowId, eventName, detailJson));
     }
+
+    private readonly Dictionary<ulong, Surface> _windowSurfaces = new();
+
+    /// <summary>
+    /// Per-window surfaces returned by <c>GetWindowSurface</c>. Seed this to override
+    /// the synthetic handle for a given window id; ids not present here fall back to a
+    /// deterministic synthetic handle (the window id itself) keyed by window id.
+    /// </summary>
+    public IDictionary<ulong, Surface> WindowSurfaces => _windowSurfaces;
+
+    Surface IPlatformServices.GetWindowSurface(ulong windowId)
+    {
+        if (_windowSurfaces.TryGetValue(windowId, out var seeded)) return seeded;
+
+        return Surface with
+        {
+            Id = windowId,
+            // Deterministic synthetic handle keyed by the window id so tests can assert
+            // the per-window round-trip without any real native window.
+            NativeHandle = (IntPtr)windowId,
+            HandleKind = SurfaceHandleKind.Win32Hwnd,
+        };
+    }
 }
 
 /// <summary>

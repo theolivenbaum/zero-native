@@ -116,29 +116,37 @@ zero-native user expects out of the box; **P1** = important for real apps;
 ### Backend wiring (native impls of the Core contracts above)
 
 The Core contracts, NullPlatform, bridge commands, permissions, and tests
-for the P0/P0-P1 items have landed. The remaining work is wiring each
-contract into the four native backends. Build verification for all four is
-possible on Linux (`EnableWindowsTargeting` + plain P/Invoke), but runtime
-behavior must be smoke-tested on each OS.
+for the P0/P0-P1 items have landed. **Window control + DevTools + executeJs /
+navigate / reload are now wired into all four backends** (build-verified on
+both TFMs; runtime behavior still needs an on-OS smoke test). What remains is
+the native implementation of **notifications**, **native menus**, and the
+**window chrome flags** (frameless / transparent / always-on-top at creation).
 
-- [ ] **Windows (WebView2/Win32):** window control via `ShowWindow`/
-      `SetWindowPos`/`SetWindowTextW`; `ExecuteJavaScript` via
-      `ExecuteScriptAsync`; DevTools via `OpenDevToolsWindow`; chrome flags
-      via window styles + DWM; notifications via toast; menus via
-      `CreateMenu`/`TrackPopupMenu`.
-- [ ] **macOS (WKWebView):** window control via `NSWindow` setters;
-      `ExecuteJavaScript` via `evaluateJavaScript:`; DevTools via
-      `setInspectable:`; chrome flags via `NSWindowStyleMask` /
-      `NSVisualEffectView`; notifications via `UNUserNotificationCenter`;
-      **application menu via `NSMenu` (must-have on macOS)**.
-- [ ] **Linux (WebKitGTK):** window control via `gtk_window_*`;
-      `ExecuteJavaScript` via `webkit_web_view_evaluate_javascript`;
-      DevTools via `webkit_web_inspector_show`; chrome flags via
-      `gtk_window_set_decorated`/`set_keep_above`; notifications via D-Bus;
-      menus via `GtkMenuBar`/`gtk_menu_popup_at_pointer`.
-- [ ] **CEF (CefGlue):** window control + `ExecuteJavaScript` via
-      `CefFrame.ExecuteJavaScript`; DevTools via `ShowDevTools`/
-      `CloseDevTools`; reload/navigate via `CefBrowser` APIs.
+- [x] **Windows (WebView2/Win32):** window control via `ShowWindow`/
+      `SetWindowPos`/`SetWindowTextW`/`WS_THICKFRAME` toggle; `ExecuteJavaScript`
+      via `ExecuteScriptAsync`; reload/navigate; DevTools via
+      `OpenDevToolsWindow` (`CloseDevTools` unsupported by WebView2).
+- [ ] Windows: notifications via toast (`Windows.UI.Notifications`); menus via
+      `CreateMenu`/`TrackPopupMenu`; chrome flags via window styles + DWM.
+- [x] **macOS (WKWebView):** window control via `NSWindow` setters
+      (`orderFront:`/`setTitle:`/`setStyleMask:`/`setLevel:`);
+      `ExecuteJavaScript` via `evaluateJavaScript:`; reload/navigate; DevTools
+      via `setInspectable:`.
+- [ ] macOS: **application menu via `NSMenu` (must-have on macOS)**;
+      notifications via `UNUserNotificationCenter`; chrome flags via
+      `NSWindowStyleMask` / `NSVisualEffectView`.
+- [x] **Linux (WebKitGTK):** window control via `gtk_window_*` /
+      `gtk_widget_show`-`hide`; `ExecuteJavaScript` via the existing
+      evaluate-JS path; reload/navigate; DevTools via
+      `webkit_web_inspector_show`/`close`. `setAlwaysOnTop` uses
+      `gtk_window_set_keep_above` on GTK3 (unsupported on GTK4 — WM-owned).
+- [ ] Linux: notifications via D-Bus (`org.freedesktop.Notifications`); menus
+      via `GtkMenuBar`/`gtk_menu_popup_at_pointer`; chrome flags via
+      `gtk_window_set_decorated`/`set_keep_above`.
+- [x] **CEF (CefGlue):** window control + `ExecuteJavaScript` via
+      `CefFrame.ExecuteJavaScript`; reload/navigate via `CefBrowser`; DevTools
+      via `ShowDevTools`/`CloseDevTools`; show/hide/title/resizable/always-on-top
+      via the per-OS native window handle.
 
 ---
 

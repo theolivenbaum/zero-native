@@ -5,6 +5,175 @@ implementation. Items are roughly grouped by subsystem and ordered by impact.
 
 > Completed items are marked `[x]`; this file is updated as work lands.
 
+---
+
+## Parity with Deno Desktop & current zero-native
+
+This section tracks the gap between the C# port and two moving targets:
+the new **Deno Desktop** framework (<https://docs.deno.com/runtime/desktop/>,
+shipping in Deno 2.9) and the **current zero-native** project
+(<https://zero-native.dev/>). The original Zig→.NET port (everything below
+this section) is complete; these are the *new* capabilities those projects
+expose that the C# port did not yet have. Electron-specific extras are
+tracked separately in [`TODO-ELECTRON-PARITY.md`](./TODO-ELECTRON-PARITY.md);
+items here are scoped to what Deno Desktop / zero-native actually ship.
+
+Findings are grouped by priority. **P0** = core surface a Deno-Desktop /
+zero-native user expects out of the box; **P1** = important for real apps;
+**P2** = nice-to-have / niche.
+
+### P0 — core runtime surface
+
+- [x] **`BrowserWindow`-style runtime window control.** Deno exposes
+      `show()`/`hide()`/`focus()`/`close()`/`reload()`/`setTitle()`/
+      `setSize()`/`setPosition()`/`setResizable()`/`setAlwaysOnTop()`/
+      `navigate()`/`executeJs()` on every window. The C# port only had
+      `focus`/`close`/`create`/`list` + an internal `SetWindowFrame`.
+      **Landed (Core):** `IPlatformServices` gained `ShowWindow`,
+      `HideWindow`, `SetWindowTitle`, `SetWindowResizable`,
+      `SetWindowAlwaysOnTop`, `ReloadWindow`, `NavigateWindow`, and
+      `ExecuteJavaScript`; `Runtime` surfaces them and bridge commands
+      `zero-native.window.{show,hide,setTitle,setSize,setPosition,
+      setResizable,setAlwaysOnTop,reload,navigate,executeJs}` are wired
+      through the JS shim, gated by the `window` permission, and covered
+      by `NullPlatform` + tests. **Native backends:** see "Backend wiring"
+      below.
+- [x] **DevTools toggle.** Deno's `BrowserWindow.openDevtools()`.
+      **Landed (Core):** `IPlatformServices.OpenDevTools/CloseDevTools`,
+      bridge `zero-native.window.{openDevtools,closeDevtools}`, new
+      `devtools` permission. Native backends surface the existing engine
+      APIs (WebView2 `OpenDevToolsWindow`, WKWebView `inspectable`,
+      WebKitGTK inspector, CEF `ShowDevTools`).
+- [x] **Window chrome options.** Deno `BrowserWindowOptions`:
+      `frameless`, `transparentTitlebar`, `noActivate`, `alwaysOnTop`,
+      plus min/max sizing. **Landed (Core):** `WindowOptions` /
+      `WindowCreateOptions` / manifest gained `Frameless`, `AlwaysOnTop`,
+      `TransparentTitlebar`, `NoActivate`, `MinSize`, `MaxSize`. Native
+      backends honor them at window-creation time (see "Backend wiring").
+
+### P0/P1 — native integrations Deno ships
+
+- [x] **Native notifications.** Deno surfaces the Web `Notification` API
+      to native OS toasts. **Landed (Core):** `NotificationOptions`,
+      `IPlatformServices.ShowNotification/CloseNotification`, bridge
+      `zero-native.notification.{show,close}` gated by the existing
+      `notifications` permission, and a `PlatformEvent.NotificationAction`
+      so clicks/buttons round-trip to the runtime as a `notification:*`
+      bridge event. Native backends: Linux D-Bus
+      (`org.freedesktop.Notifications`), Windows toast, macOS
+      `UNUserNotificationCenter` (see "Backend wiring").
+- [x] **Native menus (application + context).** Deno has application and
+      context menus with `menuclick`/`contextmenuclick` events.
+      **Landed (Core):** `MenuTemplate`/`MenuItemTemplate` record tree,
+      `IPlatformServices.SetApplicationMenu/ShowContextMenu`, bridge
+      `zero-native.menu.{setApplicationMenu,showContextMenu}` gated by a
+      new `menu` permission, and a `PlatformEvent.MenuAction` raising a
+      `menu:action` bridge event. Native backends: macOS `NSMenu`
+      (highest priority — apps look broken without an app menu), Win32
+      `CreateMenu`/`TrackPopupMenu`, GTK `GtkMenuBar` (see "Backend
+      wiring").
+
+### P1 — distribution & resilience
+
+- [x] **Built-in auto-update (`Deno.autoUpdate` parity).** Deno ships a
+      `latest.json` manifest + checksum-verified bsdiff patch chain with
+      transparent full-download fallback and rollback. **Landed (Core):**
+      `ZeroNative.Core/Update/` with an `UpdateManifest` model +
+      JSON parser, a `UpdateChecker` that compares the running semver,
+      downloads + SHA-256-verifies the target (preferring the patch chain,
+      falling back to a full download on any mismatch), and applies via an
+      injectable `IUpdateInstaller` with rollback on failure. Pure managed
+      and fully unit-tested; the existing Velopack walkthrough remains the
+      packaging story, this is the in-process self-update path.
+- [x] **Remote error reporting (`desktop.errorReporting.url`).** Deno
+      POSTs uncaught exceptions / panics to a configured endpoint.
+      **Landed (Core):** `ZeroNative.Core/Debug/ErrorReporter.cs` serializes
+      a `PanicReport` (message, stack, app id/version, OS) and POSTs it
+      through an injectable `IErrorReportTransport`; `PanicCapture` invokes
+      it when a report URL is configured. Unit-tested with a fake transport.
+
+### P2 — niche / follow-up
+
+- [ ] **Binary bridge payloads (`Uint8Array`).** Deno bindings transfer
+      `Uint8Array` across the boundary. The C# bridge is JSON-string only;
+      add a base64 / typed-array convention (or a side binary channel) so
+      handlers can return binary without manual encoding.
+- [ ] **Framework auto-detection dev presets.** Deno auto-detects Next.js,
+      Vite, Astro, Fresh, SvelteKit, etc. and runs their dev servers with
+      `--hmr`. `ZeroNative.Tooling.DevServer` already wraps an arbitrary
+      dev command + URL; add named presets that fill in the command and
+      ready-probe per framework.
+- [x] **`.AppImage` / Windows installer / macOS `.app` outputs.** Deno builds
+      `.app`/`.dmg` (macOS), `.AppImage`/dir (Linux), and a Windows
+      launcher dir. **Landed:** `build/ZeroNative.Pack.targets` (shipped in both
+      the `ZeroNative` and `ZeroNative.Cef` NuGet packages and auto-imported via
+      `build/<PackageId>.targets`) hooks `dotnet publish`. With
+      `<ZeroNativeAutoPack>true</ZeroNativeAutoPack>`, publishing per RID drives
+      Velopack to emit the default per-OS format automatically — Setup.exe
+      (`win-*`), a `.app` bundle + installer (`osx-*`, assembled from the publish
+      output), and an AppImage (`linux-*`) — into a `Releases/` folder. Falls
+      back to a clear error when `vpk` is missing (or installs it on demand via
+      `ZeroNativeVpkAutoInstall`). A raw `.dmg` via `hdiutil` is still a
+      follow-up; Velopack's macOS installer covers the common case.
+- [ ] **`getNativeWindow` / WebGPU surface handle.** Deno exposes the raw
+      rendering surface for WebGPU interop. The port exposes
+      `Surface.NativeHandle` for the main window only — extend per-window
+      and document the WebGPU handoff.
+
+### Backend wiring (native impls of the Core contracts above)
+
+The Core contracts, NullPlatform, bridge commands, permissions, and tests
+for the P0/P0-P1 items have landed, and the native backends are now wired:
+**window control + DevTools + executeJs/navigate/reload, notifications,
+application/context menus, and window chrome flags at creation** are
+implemented for Windows, macOS, and Linux (build-verified on both TFMs;
+runtime behavior still needs an on-OS smoke test). Per-backend follow-ups
+(notification action buttons, GTK4 menus, custom transparent titlebars) are
+listed inline below. CEF keeps the cross-platform window control; native
+menus/notifications fall through to `UnsupportedServiceException`.
+
+- [x] **Windows (WebView2/Win32):** window control via `ShowWindow`/
+      `SetWindowPos`/`SetWindowTextW`/`WS_THICKFRAME` toggle; `ExecuteJavaScript`
+      via `ExecuteScriptAsync`; reload/navigate; DevTools via
+      `OpenDevToolsWindow` (`CloseDevTools` unsupported by WebView2).
+- [x] Windows: notifications via the Shell tray balloon (`Shell_NotifyIconW` +
+      `NIF_INFO` — no WinRT/AppUserModelID dependency); menus via
+      `CreateMenu`/`AppendMenuW`/`TrackPopupMenu` with `WM_COMMAND` routed to
+      `MenuAction`; chrome flags via `WS_POPUP`/`WS_EX_NOACTIVATE`/
+      `HWND_TOPMOST` + `WM_GETMINMAXINFO` for min/max. Follow-ups:
+      action-button notifications (Shell balloons can't carry buttons) and a
+      true custom transparent titlebar (`WM_NCCALCSIZE`).
+- [x] **macOS (WKWebView):** window control via `NSWindow` setters
+      (`orderFront:`/`setTitle:`/`setStyleMask:`/`setLevel:`);
+      `ExecuteJavaScript` via `evaluateJavaScript:`; reload/navigate; DevTools
+      via `setInspectable:`.
+- [x] macOS: **application menu via `NSMenu`** (`setMainMenu:`, synthesized app
+      submenu, standard roles → first-responder selectors, accelerators) +
+      context menu (`popUpMenuPositioningItem:atLocation:inView:`);
+      notifications via `UNUserNotificationCenter`; chrome flags via
+      `NSWindowStyleMask` (frameless / fullSizeContentView / nonactivating panel
+      / floating level / content min-max). Follow-up: notification
+      action-button activation (unreliable from a non-bundled process).
+- [x] **Linux (WebKitGTK):** window control via `gtk_window_*` /
+      `gtk_widget_show`-`hide`; `ExecuteJavaScript` via the existing
+      evaluate-JS path; reload/navigate; DevTools via
+      `webkit_web_inspector_show`/`close`. `setAlwaysOnTop` uses
+      `gtk_window_set_keep_above` on GTK3 (unsupported on GTK4 — WM-owned).
+- [x] Linux: notifications via D-Bus `org.freedesktop.Notifications` (through
+      `gdbus`, no libnotify dependency); GTK3 menus via `GtkMenuBar`
+      (webview re-parented into a `GtkBox` when a menu is set) +
+      `gtk_menu_popup_at_pointer`; chrome flags via
+      `gtk_window_set_decorated`/`set_keep_above`/geometry hints. Follow-ups:
+      GTK4 menus (`GMenu`/`GtkPopoverMenu`), notification action signals
+      (needs a `gdbus monitor` child), and `TransparentTitlebar`/`NoActivate`
+      (GtkHeaderBar + layer-shell).
+- [x] **CEF (CefGlue):** window control + `ExecuteJavaScript` via
+      `CefFrame.ExecuteJavaScript`; reload/navigate via `CefBrowser`; DevTools
+      via `ShowDevTools`/`CloseDevTools`; show/hide/title/resizable/always-on-top
+      via the per-OS native window handle.
+
+---
+
 ## Platform backends
 
 ### Windows (WebView2)

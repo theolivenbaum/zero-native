@@ -226,6 +226,32 @@ internal static partial class Gtk
         else Gtk3WindowPresent(window);
     }
 
+    /// <summary>Shows a (previously hidden) widget/window.</summary>
+    public static void WidgetShow(IntPtr widget)
+    {
+        if (s_abi == GtkAbi.Four) Gtk4WidgetSetVisible(widget, true);
+        else Gtk3WidgetShow(widget);
+    }
+
+    /// <summary>Hides a widget/window without destroying it.</summary>
+    public static void WidgetHide(IntPtr widget)
+    {
+        if (s_abi == GtkAbi.Four) Gtk4WidgetSetVisible(widget, false);
+        else Gtk3WidgetHide(widget);
+    }
+
+    /// <summary>
+    /// Requests the window manager keep the window above others (GTK3 only).
+    /// GTK4 removed this hint — placement/stacking is owned by the compositor.
+    /// </summary>
+    public static void WindowSetKeepAbove(IntPtr window, bool keepAbove)
+    {
+        if (s_abi == GtkAbi.Four)
+            throw new Platform.UnsupportedServiceException(
+                "Always-on-top is not available on GTK4; the window manager owns stacking order.");
+        Gtk3WindowSetKeepAbove(window, keepAbove);
+    }
+
     /// <summary>
     /// Destroys the window. On GTK4 the symbol is <c>gtk_window_destroy</c>
     /// (the GTK3 <c>gtk_widget_destroy</c> entry point is gone).
@@ -321,6 +347,15 @@ internal static partial class Gtk
     [LibraryImport(Gtk3, EntryPoint = "gtk_window_resize")]
     private static partial void Gtk3WindowResize(IntPtr window, int width, int height);
 
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_show")]
+    private static partial void Gtk3WidgetShow(IntPtr widget);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_hide")]
+    private static partial void Gtk3WidgetHide(IntPtr widget);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_window_set_keep_above")]
+    private static partial void Gtk3WindowSetKeepAbove(IntPtr window, [MarshalAs(UnmanagedType.U1)] bool keepAbove);
+
     // GTK4 window symbols.
     [LibraryImport(Gtk4, EntryPoint = "gtk_window_new")]
     private static partial IntPtr Gtk4WindowNew();
@@ -351,6 +386,9 @@ internal static partial class Gtk
 
     [LibraryImport(Gtk4, EntryPoint = "gtk_widget_get_scale_factor")]
     private static partial int Gtk4WidgetGetScaleFactor(IntPtr widget);
+
+    [LibraryImport(Gtk4, EntryPoint = "gtk_widget_set_visible")]
+    private static partial void Gtk4WidgetSetVisible(IntPtr widget, [MarshalAs(UnmanagedType.U1)] bool visible);
 
     /// <summary>
     /// GTK4 read for <c>GtkWindow:is-active</c>. Used by the notify::is-active
@@ -639,6 +677,101 @@ internal static partial class Gtk
 
     [LibraryImport(Gtk4, EntryPoint = "gtk_alert_dialog_choose_finish")]
     public static partial int Gtk4AlertDialogChooseFinish(IntPtr dialog, IntPtr result, IntPtr error);
+
+    // ---- Native menus (GTK3 only) ----
+    //
+    // Application menus and context menus are built from GtkMenuBar / GtkMenu +
+    // GtkMenuItem / GtkCheckMenuItem. GTK4 dropped the widget-based menu API in
+    // favour of GMenu models + GtkPopoverMenu, which is a substantially different
+    // shape — LinuxMenus throws UnsupportedServiceException on GTK4 rather than
+    // half-binding it (this host builds against GTK3 by default, see CLAUDE.md).
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_bar_new")]
+    public static partial IntPtr Gtk3MenuBarNew();
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_new")]
+    public static partial IntPtr Gtk3MenuNew();
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_item_new_with_label", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial IntPtr Gtk3MenuItemNewWithLabel(string label);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_check_menu_item_new_with_label", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial IntPtr Gtk3CheckMenuItemNewWithLabel(string label);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_check_menu_item_set_active")]
+    public static partial void Gtk3CheckMenuItemSetActive(IntPtr item, [MarshalAs(UnmanagedType.U1)] bool active);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_check_menu_item_set_draw_as_radio")]
+    public static partial void Gtk3CheckMenuItemSetDrawAsRadio(IntPtr item, [MarshalAs(UnmanagedType.U1)] bool drawAsRadio);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_separator_menu_item_new")]
+    public static partial IntPtr Gtk3SeparatorMenuItemNew();
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_shell_append")]
+    public static partial void Gtk3MenuShellAppend(IntPtr shell, IntPtr child);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_item_set_submenu")]
+    public static partial void Gtk3MenuItemSetSubmenu(IntPtr menuItem, IntPtr submenu);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_set_sensitive")]
+    public static partial void Gtk3WidgetSetSensitive(IntPtr widget, [MarshalAs(UnmanagedType.U1)] bool sensitive);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_show_all")]
+    public static partial void Gtk3WidgetShowAllPublic(IntPtr widget);
+
+    // Pops up a context menu at the pointer location (GTK3 3.22+).
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_popup_at_pointer")]
+    public static partial void Gtk3MenuPopupAtPointer(IntPtr menu, IntPtr triggerEvent);
+
+    // ---- Box container (GTK3, used to stack a menu bar above the webview) ----
+    public const int GtkOrientationHorizontal = 0;
+    public const int GtkOrientationVertical = 1;
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_box_new")]
+    public static partial IntPtr Gtk3BoxNew(int orientation, int spacing);
+
+    // expand/fill = FALSE/FALSE packs the menu bar at its natural height.
+    [LibraryImport(Gtk3, EntryPoint = "gtk_box_pack_start")]
+    public static partial void Gtk3BoxPackStart(IntPtr box, IntPtr child, [MarshalAs(UnmanagedType.U1)] bool expand, [MarshalAs(UnmanagedType.U1)] bool fill, uint padding);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_container_remove")]
+    public static partial void Gtk3ContainerRemove(IntPtr container, IntPtr child);
+
+    // g_object_ref / unref let us re-parent the webview into the box without it
+    // being destroyed by the intermediate container_remove.
+    [LibraryImport(GObject, EntryPoint = "g_object_ref")]
+    public static partial IntPtr GObjectRef(IntPtr obj);
+
+    // ---- Window chrome flags (GTK3) ----
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_window_set_decorated")]
+    public static partial void Gtk3WindowSetDecorated(IntPtr window, [MarshalAs(UnmanagedType.U1)] bool decorated);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_set_size_request")]
+    public static partial void Gtk3WidgetSetSizeRequest(IntPtr widget, int width, int height);
+
+    // Geometry hints let us constrain min/max size at the WM level (GTK3).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GdkGeometry
+    {
+        public int MinWidth;
+        public int MinHeight;
+        public int MaxWidth;
+        public int MaxHeight;
+        public int BaseWidth;
+        public int BaseHeight;
+        public int WidthInc;
+        public int HeightInc;
+        public double MinAspect;
+        public double MaxAspect;
+        public int WinGravity;
+    }
+
+    public const int GdkHintMinSize = 1 << 1;
+    public const int GdkHintMaxSize = 1 << 2;
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_window_set_geometry_hints")]
+    public static partial void Gtk3WindowSetGeometryHints(IntPtr window, IntPtr geometryWidget, ref GdkGeometry geometry, int geomMask);
 }
 
 [SupportedOSPlatform("linux")]
@@ -731,6 +864,44 @@ internal static partial class WebKit
             case WebKitAbi.Six: WebView_RunJs60(webview, js, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); break;
             case WebKitAbi.FourOne: WebView_RunJs41(webview, js, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); break;
             default: WebView_RunJs40(webview, js, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero); break;
+        }
+    }
+
+    public static void Reload(IntPtr webview)
+    {
+        switch (s_abi)
+        {
+            case WebKitAbi.Six: WebView_Reload60(webview); break;
+            case WebKitAbi.FourOne: WebView_Reload41(webview); break;
+            default: WebView_Reload40(webview); break;
+        }
+    }
+
+    /// <summary>Returns the <c>WebKitWebInspector</c> for the view (creating it on first call).</summary>
+    public static IntPtr GetInspector(IntPtr webview) => s_abi switch
+    {
+        WebKitAbi.Six => WebView_GetInspector60(webview),
+        WebKitAbi.FourOne => WebView_GetInspector41(webview),
+        _ => WebView_GetInspector40(webview),
+    };
+
+    public static void InspectorShow(IntPtr inspector)
+    {
+        switch (s_abi)
+        {
+            case WebKitAbi.Six: Inspector_Show60(inspector); break;
+            case WebKitAbi.FourOne: Inspector_Show41(inspector); break;
+            default: Inspector_Show40(inspector); break;
+        }
+    }
+
+    public static void InspectorClose(IntPtr inspector)
+    {
+        switch (s_abi)
+        {
+            case WebKitAbi.Six: Inspector_Close60(inspector); break;
+            case WebKitAbi.FourOne: Inspector_Close41(inspector); break;
+            default: Inspector_Close40(inspector); break;
         }
     }
 
@@ -875,6 +1046,42 @@ internal static partial class WebKit
 
     [LibraryImport(WebKit40, EntryPoint = "webkit_web_view_load_uri", StringMarshalling = StringMarshalling.Utf8)]
     private static partial void WebView_LoadUri40(IntPtr webview, string uri);
+
+    [LibraryImport(WebKit60, EntryPoint = "webkit_web_view_reload")]
+    private static partial void WebView_Reload60(IntPtr webview);
+
+    [LibraryImport(WebKit41, EntryPoint = "webkit_web_view_reload")]
+    private static partial void WebView_Reload41(IntPtr webview);
+
+    [LibraryImport(WebKit40, EntryPoint = "webkit_web_view_reload")]
+    private static partial void WebView_Reload40(IntPtr webview);
+
+    [LibraryImport(WebKit60, EntryPoint = "webkit_web_view_get_inspector")]
+    private static partial IntPtr WebView_GetInspector60(IntPtr webview);
+
+    [LibraryImport(WebKit41, EntryPoint = "webkit_web_view_get_inspector")]
+    private static partial IntPtr WebView_GetInspector41(IntPtr webview);
+
+    [LibraryImport(WebKit40, EntryPoint = "webkit_web_view_get_inspector")]
+    private static partial IntPtr WebView_GetInspector40(IntPtr webview);
+
+    [LibraryImport(WebKit60, EntryPoint = "webkit_web_inspector_show")]
+    private static partial void Inspector_Show60(IntPtr inspector);
+
+    [LibraryImport(WebKit41, EntryPoint = "webkit_web_inspector_show")]
+    private static partial void Inspector_Show41(IntPtr inspector);
+
+    [LibraryImport(WebKit40, EntryPoint = "webkit_web_inspector_show")]
+    private static partial void Inspector_Show40(IntPtr inspector);
+
+    [LibraryImport(WebKit60, EntryPoint = "webkit_web_inspector_close")]
+    private static partial void Inspector_Close60(IntPtr inspector);
+
+    [LibraryImport(WebKit41, EntryPoint = "webkit_web_inspector_close")]
+    private static partial void Inspector_Close41(IntPtr inspector);
+
+    [LibraryImport(WebKit40, EntryPoint = "webkit_web_inspector_close")]
+    private static partial void Inspector_Close40(IntPtr inspector);
 
     [LibraryImport(WebKit60, EntryPoint = "webkit_web_view_evaluate_javascript", StringMarshalling = StringMarshalling.Utf8)]
     private static partial void WebView_RunJs60(IntPtr webview, string js, IntPtr lengthOrNeg1, IntPtr worldName, IntPtr sourceUri);

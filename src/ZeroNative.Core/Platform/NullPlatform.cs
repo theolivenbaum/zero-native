@@ -138,6 +138,65 @@ public sealed class NullPlatform : IPlatform, IPlatformServices
     /// <summary>Latest frame requested per window via <c>SetWindowFrame</c>.</summary>
     public IReadOnlyDictionary<ulong, Primitives.RectF> WindowFrameOverrides => _windowFrameOverrides;
 
+    private readonly List<(ulong WindowId, string Op, string Arg)> _windowControlLog = new();
+    private readonly List<NotificationOptions> _notifications = new();
+    private readonly List<uint> _closedNotifications = new();
+
+    /// <summary>Ordered log of window-control calls: (windowId, op, arg).</summary>
+    public IReadOnlyList<(ulong WindowId, string Op, string Arg)> WindowControlLog => _windowControlLog;
+
+    /// <summary>Every notification shown, in order.</summary>
+    public IReadOnlyList<NotificationOptions> Notifications => _notifications;
+
+    /// <summary>Notification ids passed to <c>CloseNotification</c>.</summary>
+    public IReadOnlyList<uint> ClosedNotifications => _closedNotifications;
+
+    /// <summary>Last application menu installed via <c>SetApplicationMenu</c>.</summary>
+    public MenuTemplate? LastApplicationMenu { get; private set; }
+
+    /// <summary>Last context menu request: (windowId, menu, x, y).</summary>
+    public (ulong WindowId, MenuTemplate Menu, int X, int Y)? LastContextMenu { get; private set; }
+
+    void IPlatformServices.ShowWindow(ulong windowId) => _windowControlLog.Add((windowId, "show", ""));
+    void IPlatformServices.HideWindow(ulong windowId) => _windowControlLog.Add((windowId, "hide", ""));
+
+    void IPlatformServices.SetWindowTitle(ulong windowId, string title)
+    {
+        var idx = _windows.FindIndex(w => w.Id == windowId);
+        if (idx >= 0) _windows[idx] = _windows[idx] with { Title = title };
+        _windowControlLog.Add((windowId, "setTitle", title));
+    }
+
+    void IPlatformServices.SetWindowResizable(ulong windowId, bool resizable)
+        => _windowControlLog.Add((windowId, "setResizable", resizable ? "true" : "false"));
+
+    void IPlatformServices.SetWindowAlwaysOnTop(ulong windowId, bool alwaysOnTop)
+        => _windowControlLog.Add((windowId, "setAlwaysOnTop", alwaysOnTop ? "true" : "false"));
+
+    void IPlatformServices.ReloadWindow(ulong windowId) => _windowControlLog.Add((windowId, "reload", ""));
+
+    void IPlatformServices.NavigateWindow(ulong windowId, string url)
+        => _windowControlLog.Add((windowId, "navigate", url));
+
+    void IPlatformServices.ExecuteJavaScript(ulong windowId, string script)
+        => _windowControlLog.Add((windowId, "executeJs", script));
+
+    void IPlatformServices.OpenDevTools(ulong windowId) => _windowControlLog.Add((windowId, "openDevtools", ""));
+    void IPlatformServices.CloseDevTools(ulong windowId) => _windowControlLog.Add((windowId, "closeDevtools", ""));
+
+    uint IPlatformServices.ShowNotification(NotificationOptions options)
+    {
+        _notifications.Add(options);
+        return (uint)_notifications.Count;
+    }
+
+    void IPlatformServices.CloseNotification(uint notificationId) => _closedNotifications.Add(notificationId);
+
+    void IPlatformServices.SetApplicationMenu(MenuTemplate menu) => LastApplicationMenu = menu;
+
+    void IPlatformServices.ShowContextMenu(ulong windowId, MenuTemplate menu, int x, int y)
+        => LastContextMenu = (windowId, menu, x, y);
+
     void IPlatformServices.ConfigureSecurityPolicy(SecurityPolicy policy)
     {
         LastSecurityPolicy = policy;

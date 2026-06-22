@@ -11,11 +11,18 @@ namespace ZeroNative.MacOS;
 internal static class AppKit
 {
     // NSWindow style mask bits.
+    public const nuint NSWindowStyleMaskBorderless = 0;
     public const nuint NSWindowStyleMaskTitled = 1 << 0;
     public const nuint NSWindowStyleMaskClosable = 1 << 1;
     public const nuint NSWindowStyleMaskMiniaturizable = 1 << 2;
     public const nuint NSWindowStyleMaskResizable = 1 << 3;
+    public const nuint NSWindowStyleMaskFullSizeContentView = 1 << 15;
+    public const nuint NSWindowStyleMaskNonactivatingPanel = 1 << 7;
     public const nuint NSBackingStoreBuffered = 2;
+
+    // NSWindowLevel values (CGWindowLevel under the hood).
+    public const nint NSNormalWindowLevel = 0;
+    public const nint NSFloatingWindowLevel = 3;
 
     // NSApplicationActivationPolicy
     public const nint NSApplicationActivationPolicyRegular = 0;
@@ -39,7 +46,11 @@ internal static class AppKit
     public const nint WKUserScriptInjectionTimeAtDocumentStart = 0;
     public const nint WKUserScriptInjectionTimeAtDocumentEnd = 1;
 
-    // NSEventModifierFlags - kept around in case future code wants accelerators.
+    // NSEventModifierFlags - used to map menu-item accelerators to key-equivalent masks.
+    public const nuint NSEventModifierFlagCapsLock = 1 << 16;
+    public const nuint NSEventModifierFlagShift = 1 << 17;
+    public const nuint NSEventModifierFlagControl = 1 << 18;
+    public const nuint NSEventModifierFlagOption = 1 << 19;
     public const nuint NSEventModifierFlagCommand = 1 << 20;
 
     /// <summary>Loads a framework so its classes become discoverable.</summary>

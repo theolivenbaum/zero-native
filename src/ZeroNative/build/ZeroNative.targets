@@ -1,0 +1,15 @@
+<Project>
+  <!--
+    Auto-imported by consumers of the ZeroNative NuGet package (NuGet maps
+    build/<PackageId>.targets and buildTransitive/<PackageId>.targets into the
+    consuming project automatically). Pulls in the optional packaging helpers:
+
+      ZeroNative.AppBundle.targets  - assemble a macOS .app during build/publish
+      ZeroNative.Pack.targets       - auto-pack publish output with Velopack
+                                      (Setup.exe / .app / AppImage) per RID
+  -->
+  <Import Project="$(MSBuildThisFileDirectory)ZeroNative.AppBundle.targets"
+          Condition="Exists('$(MSBuildThisFileDirectory)ZeroNative.AppBundle.targets')" />
+  <Import Project="$(MSBuildThisFileDirectory)ZeroNative.Pack.targets"
+          Condition="Exists('$(MSBuildThisFileDirectory)ZeroNative.Pack.targets')" />
+</Project>

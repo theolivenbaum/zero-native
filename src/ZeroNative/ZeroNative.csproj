@@ -21,8 +21,16 @@
 
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
-    <None Include="build\ZeroNative.AppBundle.targets" Pack="true" PackagePath="build\$(PackageId).targets" />
-    <None Include="build\ZeroNative.AppBundle.targets" Pack="true" PackagePath="buildTransitive\$(PackageId).targets" />
+
+    <!-- Auto-imported entry point: build\<PackageId>.targets and the transitive variant. -->
+    <None Include="build\ZeroNative.targets" Pack="true" PackagePath="build\$(PackageId).targets" />
+    <None Include="build\ZeroNative.targets" Pack="true" PackagePath="buildTransitive\$(PackageId).targets" />
+
+    <!-- Sibling helpers imported by the entry point above (shipped under their own names). -->
+    <None Include="build\ZeroNative.AppBundle.targets" Pack="true" PackagePath="build\ZeroNative.AppBundle.targets" />
+    <None Include="build\ZeroNative.AppBundle.targets" Pack="true" PackagePath="buildTransitive\ZeroNative.AppBundle.targets" />
+    <None Include="build\ZeroNative.Pack.targets" Pack="true" PackagePath="build\ZeroNative.Pack.targets" />
+    <None Include="build\ZeroNative.Pack.targets" Pack="true" PackagePath="buildTransitive\ZeroNative.Pack.targets" />
   </ItemGroup>
 
   <ItemGroup>

@@ -79,6 +79,10 @@ links:
         link: /reference/debugging
         description: Trace sinks and lifecycle snapshots
         icon: bug
+      - text: Auto-update
+        link: /reference/auto-update
+        description: latest.json updates, delta patches, error reporting
+        icon: arrows-rotate
       - text: App Manifest
         link: /reference/manifest
         description: app.json schema

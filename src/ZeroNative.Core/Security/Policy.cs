@@ -6,6 +6,9 @@ public static class Permissions
     public const string Filesystem = "filesystem";
     public const string Clipboard = "clipboard";
     public const string Network = "network";
+    public const string Notifications = "notifications";
+    public const string Menu = "menu";
+    public const string DevTools = "devtools";
 }
 
 public enum ExternalLinkAction

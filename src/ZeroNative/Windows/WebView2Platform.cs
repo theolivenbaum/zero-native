@@ -39,6 +39,10 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
     private readonly Dictionary<ulong, string> _windowLabels = new();
     private readonly Dictionary<ulong, string> _windowTitles = new();
     private Win32Tray? _tray;
+    private Win32Notifications? _notifications;
+
+    /// <summary>Maps the numeric WM_COMMAND id of an application-menu item to its string command id.</summary>
+    private Dictionary<uint, string> _appMenuCommands = new();
 
     public WebView2Platform(AppInfo appInfo, Surface surface)
     {
@@ -58,7 +62,8 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
             (int)window.DefaultFrame.Height,
             (int)window.DefaultFrame.X,
             (int)window.DefaultFrame.Y,
-            primary: true);
+            primary: true,
+            ChromeFor(window));
         _windowsById[window.Id] = _hwnd;
         _windowIdsByHwnd[_hwnd] = window.Id;
         _windowLabels[window.Id] = window.Label;
@@ -70,7 +75,9 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
             OnMove: OnMove,
             OnActivate: OnActivate,
             OnDpiChanged: OnDpiChanged,
-            OnTrayMessage: lp => _tray?.HandleTrayMessage(lp)));
+            OnTrayMessage: lp => _tray?.HandleTrayMessage(lp),
+            OnMenuCommand: OnMenuCommand,
+            OnNotificationMessage: OnNotificationMessage));
 
         handler(new PlatformEvent.AppStart());
         handler(new PlatformEvent.SurfaceResized(Surface with { ScaleFactor = _scaleFactor }));
@@ -208,7 +215,8 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
             (int)options.DefaultFrame.Height,
             (int)options.DefaultFrame.X,
             (int)options.DefaultFrame.Y,
-            primary: false);
+            primary: false,
+            ChromeFor(options));
         _windowsById[options.Id] = hwnd;
         _windowIdsByHwnd[hwnd] = options.Id;
         _windowLabels[options.Id] = options.Label;
@@ -262,6 +270,61 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
         Win32.SetWindowFrame(hwnd, (int)frame.X, (int)frame.Y, (int)frame.Width, (int)frame.Height);
     }
 
+    private IntPtr ResolveHwnd(ulong windowId)
+        => _windowsById.TryGetValue(windowId, out var hwnd)
+            ? hwnd
+            : throw new WindowNotFoundException();
+
+    void IPlatformServices.ShowWindow(ulong windowId)
+        => Win32.ShowWindowVisible(ResolveHwnd(windowId));
+
+    void IPlatformServices.HideWindow(ulong windowId)
+        => Win32.HideWindowVisible(ResolveHwnd(windowId));
+
+    void IPlatformServices.SetWindowTitle(ulong windowId, string title)
+    {
+        var hwnd = ResolveHwnd(windowId);
+        Win32.SetTitle(hwnd, title);
+        _windowTitles[windowId] = title;
+    }
+
+    void IPlatformServices.SetWindowResizable(ulong windowId, bool resizable)
+        => Win32.SetResizable(ResolveHwnd(windowId), resizable);
+
+    void IPlatformServices.SetWindowAlwaysOnTop(ulong windowId, bool alwaysOnTop)
+        => Win32.SetAlwaysOnTop(ResolveHwnd(windowId), alwaysOnTop);
+
+    void IPlatformServices.ReloadWindow(ulong windowId)
+    {
+        _ = ResolveHwnd(windowId);
+        _webView?.Reload();
+    }
+
+    void IPlatformServices.NavigateWindow(ulong windowId, string url)
+    {
+        _ = ResolveHwnd(windowId);
+        _webView?.Navigate(url);
+    }
+
+    void IPlatformServices.ExecuteJavaScript(ulong windowId, string script)
+    {
+        _ = ResolveHwnd(windowId);
+        _webView?.ExecuteScriptAsync(script);
+    }
+
+    void IPlatformServices.OpenDevTools(ulong windowId)
+    {
+        _ = ResolveHwnd(windowId);
+        _webView?.OpenDevToolsWindow();
+    }
+
+    void IPlatformServices.CloseDevTools(ulong windowId)
+    {
+        _ = ResolveHwnd(windowId);
+        throw new UnsupportedServiceException(
+            "WebView2 has no API to programmatically close the DevTools window; close it from the DevTools UI.");
+    }
+
     OpenDialogResult IPlatformServices.ShowOpenDialog(OpenDialogOptions options) => Win32ShellDialogs.ShowOpen(_hwnd, options);
     string? IPlatformServices.ShowSaveDialog(SaveDialogOptions options) => Win32ShellDialogs.ShowSave(_hwnd, options);
     MessageDialogResult IPlatformServices.ShowMessageDialog(MessageDialogOptions options) => Win32Dialogs.ShowMessage(_hwnd, options);
@@ -280,6 +343,88 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
         _tray?.Remove();
         _tray = null;
     }
+
+    // --- Native menus ---
+
+    void IPlatformServices.SetApplicationMenu(MenuTemplate menu)
+    {
+        if (_hwnd == IntPtr.Zero)
+            throw new UnsupportedServiceException("Cannot install an application menu before the primary window is created.");
+        _appMenuCommands = Win32.SetApplicationMenu(_hwnd, LowerMenu(menu.Items));
+    }
+
+    void IPlatformServices.ShowContextMenu(ulong windowId, MenuTemplate menu, int x, int y)
+    {
+        var hwnd = ResolveHwnd(windowId);
+        var (map, selected) = Win32.TrackContextMenu(hwnd, LowerMenu(menu.Items), x, y);
+        if (selected != 0 && map.TryGetValue(selected, out var commandId))
+            _handler?.Invoke(new PlatformEvent.MenuAction(commandId));
+    }
+
+    private void OnMenuCommand(uint commandId)
+    {
+        if (_appMenuCommands.TryGetValue(commandId, out var stringId))
+            _handler?.Invoke(new PlatformEvent.MenuAction(stringId));
+    }
+
+    /// <summary>Lowers the Core <see cref="MenuItemTemplate"/> tree into backend-agnostic <see cref="Win32.MenuNode"/>s.</summary>
+    private static List<Win32.MenuNode> LowerMenu(IReadOnlyList<MenuItemTemplate> items)
+    {
+        var result = new List<Win32.MenuNode>(items.Count);
+        foreach (var item in items)
+        {
+            if (!item.Visible) continue;
+            var isSeparator = item.Type == MenuItemType.Separator;
+            var isSubmenu = item.Type == MenuItemType.Submenu || item.Submenu.Count > 0;
+            // A leaf command id falls back to its label when no explicit id is set,
+            // so it can still be routed back to the caller.
+            var commandId = item.Id.Length > 0 ? item.Id : item.Label;
+            // Checkbox/Radio both surface as MF_CHECKED on Win32; the difference is
+            // semantic (Core owns radio-group exclusivity).
+            var isChecked = (item.Type == MenuItemType.Checkbox || item.Type == MenuItemType.Radio) && item.Checked;
+            result.Add(new Win32.MenuNode(
+                CommandId: commandId,
+                Label: item.Label,
+                IsSeparator: isSeparator,
+                IsSubmenu: isSubmenu,
+                Enabled: item.Enabled,
+                Checked: isChecked,
+                Children: isSubmenu ? LowerMenu(item.Submenu) : Array.Empty<Win32.MenuNode>()));
+        }
+        return result;
+    }
+
+    // --- Native notifications ---
+
+    uint IPlatformServices.ShowNotification(NotificationOptions options)
+    {
+        if (_hwnd == IntPtr.Zero)
+            throw new UnsupportedServiceException("Cannot show a notification before the primary window is created.");
+        _notifications ??= new Win32Notifications(_hwnd);
+        return _notifications.Show(options);
+    }
+
+    void IPlatformServices.CloseNotification(uint notificationId)
+        => _notifications?.Close(notificationId);
+
+    private void OnNotificationMessage(uint lParam)
+    {
+        var activated = _notifications?.HandleMessage(lParam);
+        if (activated is uint id)
+            _handler?.Invoke(new PlatformEvent.NotificationActivated(id));
+    }
+
+    /// <summary>Builds the Win32 chrome descriptor from a window's option flags.</summary>
+    private static Win32.WindowChrome ChromeFor(WindowOptions options) => new(
+        Resizable: options.Resizable,
+        Frameless: options.Frameless,
+        AlwaysOnTop: options.AlwaysOnTop,
+        NoActivate: options.NoActivate,
+        TransparentTitlebar: options.TransparentTitlebar,
+        MinWidth: options.MinSize is { } min ? (int)min.Width : 0,
+        MinHeight: options.MinSize is { } min2 ? (int)min2.Height : 0,
+        MaxWidth: options.MaxSize is { } max ? (int)max.Width : 0,
+        MaxHeight: options.MaxSize is { } max2 ? (int)max2.Height : 0);
 
     string IPlatformServices.ReadClipboard() => Win32Clipboard.ReadText();
     void IPlatformServices.WriteClipboard(string text) => Win32Clipboard.WriteText(text);

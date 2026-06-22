@@ -154,6 +154,24 @@ public sealed class Runtime
                 DispatchEvent(app, new RuntimeEvent.Command("tray.action"));
                 break;
 
+            case PlatformEvent.MenuAction menu:
+                Log("menu.action", "menu item selected", new() { ["command_id"] = menu.CommandId });
+                EmitWindowEvent(PrimaryWindowId(), "menu:action",
+                    $"{{\"id\":{JsonUtilities.EncodeString(menu.CommandId)}}}");
+                DispatchEvent(app, new RuntimeEvent.Command("menu.action"));
+                break;
+
+            case PlatformEvent.NotificationActivated note:
+                Log("notification.action", "notification activated", new()
+                {
+                    ["notification_id"] = note.NotificationId,
+                    ["action_id"] = note.ActionId,
+                });
+                EmitWindowEvent(PrimaryWindowId(), "notification:action",
+                    $"{{\"id\":{note.NotificationId},\"action\":{JsonUtilities.EncodeString(note.ActionId)}}}");
+                DispatchEvent(app, new RuntimeEvent.Command("notification.action"));
+                break;
+
             case PlatformEvent.AppShutdown:
                 DispatchEvent(app, new RuntimeEvent.Lifecycle(LifecycleEvent.Stop));
                 app.Stop(this);
@@ -463,15 +481,14 @@ public sealed class Runtime
         try { request = Bridge.Bridge.ParseRequest(message.Bytes); }
         catch (BridgeParseException) { return false; }
 
-        var isWindow = request.Command.StartsWith("zero-native.window.", StringComparison.Ordinal);
-        var isDialog = request.Command.StartsWith("zero-native.dialog.", StringComparison.Ordinal);
-        if (!isWindow && !isDialog) return false;
+        var category = BuiltinCategory(request.Command);
+        if (category is null) return false;
 
-        if (!AllowsBuiltinBridgeCommand(request.Command, message.Origin, isWindow))
+        if (!AllowsBuiltinBridgeCommand(request.Command, message.Origin, category))
         {
-            var deniedMsg = isWindow ? "Window API is not permitted" : "Dialog API is not permitted";
             CompleteBridgeResponse(message.WindowId,
-                Bridge.Bridge.WriteErrorResponse(request.Id, BridgeErrorCode.PermissionDenied, deniedMsg));
+                Bridge.Bridge.WriteErrorResponse(request.Id, BridgeErrorCode.PermissionDenied,
+                    $"{char.ToUpperInvariant(category[0])}{category[1..]} API is not permitted"));
             InvalidateFor(InvalidationReason.Command, null);
             return true;
         }
@@ -479,7 +496,14 @@ public sealed class Runtime
         string response;
         try
         {
-            var result = isWindow ? DispatchWindowBridge(request) : DispatchDialogBridge(request);
+            var result = category switch
+            {
+                "window" => DispatchWindowBridge(request, message.WindowId),
+                "dialog" => DispatchDialogBridge(request),
+                "notification" => DispatchNotificationBridge(request),
+                "menu" => DispatchMenuBridge(request, message.WindowId),
+                _ => throw new BridgeHandlerException("Unknown command", BridgeErrorCode.UnknownCommand),
+            };
             response = Bridge.Bridge.WriteSuccessResponse(request.Id, result);
         }
         catch (Exception ex)
@@ -492,28 +516,148 @@ public sealed class Runtime
         return true;
     }
 
-    private bool AllowsBuiltinBridgeCommand(string command, string origin, bool isWindow)
+    private static string? BuiltinCategory(string command)
+    {
+        if (command.StartsWith("zero-native.window.", StringComparison.Ordinal)) return "window";
+        if (command.StartsWith("zero-native.dialog.", StringComparison.Ordinal)) return "dialog";
+        if (command.StartsWith("zero-native.notification.", StringComparison.Ordinal)) return "notification";
+        if (command.StartsWith("zero-native.menu.", StringComparison.Ordinal)) return "menu";
+        return null;
+    }
+
+    private static bool IsDevToolsCommand(string command)
+        => command is "zero-native.window.openDevtools" or "zero-native.window.closeDevtools";
+
+    private bool AllowsBuiltinBridgeCommand(string command, string origin, string category)
     {
         var policy = Options.BuiltinBridge;
         if (Options.Security.Permissions.Count > 0)
             policy = policy with { Permissions = Options.Security.Permissions };
         if (policy.Enabled) return policy.Allows(command, origin);
-        if (!isWindow || !Options.JsWindowApi) return false;
+
+        return category switch
+        {
+            "window" when IsDevToolsCommand(command) => ImplicitPermissionGrant(origin, Permissions.DevTools),
+            "window" => ImplicitWindowGrant(origin),
+            "notification" => ImplicitPermissionGrant(origin, Permissions.Notifications),
+            "menu" => ImplicitPermissionGrant(origin, Permissions.Menu),
+            _ => false, // dialog: requires an explicit BuiltinBridge policy
+        };
+    }
+
+    private bool ImplicitWindowGrant(string origin)
+    {
+        if (!Options.JsWindowApi) return false;
         if (!Options.Security.AllowsOrigin(origin)) return false;
         if (Options.Security.Permissions.Count == 0) return true;
         return Options.Security.HasPermission(Permissions.Window);
     }
 
-    private string DispatchWindowBridge(BridgeRequest request)
+    private bool ImplicitPermissionGrant(string origin, string permission)
+        => Options.Security.AllowsOrigin(origin) && Options.Security.HasPermission(permission);
+
+    private string DispatchWindowBridge(BridgeRequest request, ulong callerWindowId)
     {
+        var svc = Options.Platform.Services;
+        var payload = request.Payload;
         return request.Command switch
         {
             "zero-native.window.list" => WindowListJson(),
-            "zero-native.window.create" => CreateWindowFromJson(request.Payload),
-            "zero-native.window.focus" => FocusWindowFromJson(request.Payload),
-            "zero-native.window.close" => CloseWindowFromJson(request.Payload),
+            "zero-native.window.create" => CreateWindowFromJson(payload),
+            "zero-native.window.focus" => FocusWindowFromJson(payload),
+            "zero-native.window.close" => CloseWindowFromJson(payload),
+            "zero-native.window.show" => WindowControl(payload, callerWindowId, svc.ShowWindow),
+            "zero-native.window.hide" => WindowControl(payload, callerWindowId, svc.HideWindow),
+            "zero-native.window.reload" => WindowControl(payload, callerWindowId, svc.ReloadWindow),
+            "zero-native.window.setTitle" => WindowControl(payload, callerWindowId,
+                id => svc.SetWindowTitle(id, JsonUtilities.StringField(payload, "title") ?? "")),
+            "zero-native.window.setResizable" => WindowControl(payload, callerWindowId,
+                id => svc.SetWindowResizable(id, JsonUtilities.BoolField(payload, "resizable") ?? true)),
+            "zero-native.window.setAlwaysOnTop" => WindowControl(payload, callerWindowId,
+                id => svc.SetWindowAlwaysOnTop(id, JsonUtilities.BoolField(payload, "alwaysOnTop") ?? false)),
+            "zero-native.window.setSize" => WindowControl(payload, callerWindowId, id => SetWindowSize(id, payload)),
+            "zero-native.window.setPosition" => WindowControl(payload, callerWindowId, id => SetWindowPosition(id, payload)),
+            "zero-native.window.navigate" => WindowControl(payload, callerWindowId,
+                id => svc.NavigateWindow(id, JsonUtilities.StringField(payload, "url") ?? "")),
+            "zero-native.window.executeJs" => WindowControl(payload, callerWindowId,
+                id => svc.ExecuteJavaScript(id, JsonUtilities.StringField(payload, "script") ?? "")),
+            "zero-native.window.openDevtools" => WindowControl(payload, callerWindowId, svc.OpenDevTools),
+            "zero-native.window.closeDevtools" => WindowControl(payload, callerWindowId, svc.CloseDevTools),
             _ => throw new BridgeHandlerException("Unknown window command", BridgeErrorCode.UnknownCommand),
         };
+    }
+
+    private string WindowControl(string payload, ulong callerWindowId, Action<ulong> action)
+    {
+        var id = ResolveWindowSelectorOrDefault(payload, callerWindowId);
+        action(id);
+        return "true";
+    }
+
+    private void SetWindowSize(ulong id, string payload)
+    {
+        var width = JsonUtilities.NumberField(payload, "width") ?? 0f;
+        var height = JsonUtilities.NumberField(payload, "height") ?? 0f;
+        var idx = FindWindowIndexById(id);
+        var frame = idx >= 0 ? _windows[idx].Frame : new RectF(0, 0, width, height);
+        Options.Platform.Services.SetWindowFrame(id, frame with { Width = width, Height = height });
+    }
+
+    private void SetWindowPosition(ulong id, string payload)
+    {
+        var x = JsonUtilities.NumberField(payload, "x") ?? 0f;
+        var y = JsonUtilities.NumberField(payload, "y") ?? 0f;
+        var idx = FindWindowIndexById(id);
+        var frame = idx >= 0 ? _windows[idx].Frame : new RectF(x, y, 0, 0);
+        Options.Platform.Services.SetWindowFrame(id, frame with { X = x, Y = y });
+    }
+
+    private string DispatchNotificationBridge(BridgeRequest request)
+    {
+        var svc = Options.Platform.Services;
+        switch (request.Command)
+        {
+            case "zero-native.notification.show":
+            {
+                var options = new NotificationOptions(
+                    JsonUtilities.StringField(request.Payload, "title") ?? "",
+                    JsonUtilities.StringField(request.Payload, "body") ?? "",
+                    JsonUtilities.StringField(request.Payload, "iconPath") ?? "",
+                    JsonUtilities.BoolField(request.Payload, "silent") ?? false,
+                    Tag: JsonUtilities.StringField(request.Payload, "tag") ?? "");
+                var id = svc.ShowNotification(options);
+                return id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            case "zero-native.notification.close":
+            {
+                var id = (uint)(JsonUtilities.UnsignedField(request.Payload, "id") ?? 0);
+                svc.CloseNotification(id);
+                return "true";
+            }
+            default:
+                throw new BridgeHandlerException("Unknown notification command", BridgeErrorCode.UnknownCommand);
+        }
+    }
+
+    private string DispatchMenuBridge(BridgeRequest request, ulong callerWindowId)
+    {
+        var svc = Options.Platform.Services;
+        switch (request.Command)
+        {
+            case "zero-native.menu.setApplicationMenu":
+                svc.SetApplicationMenu(MenuTemplateJson.Parse(request.Payload));
+                return "true";
+            case "zero-native.menu.showContextMenu":
+            {
+                var id = ResolveWindowSelectorOrDefault(request.Payload, callerWindowId);
+                var x = (int)(JsonUtilities.NumberField(request.Payload, "x") ?? 0f);
+                var y = (int)(JsonUtilities.NumberField(request.Payload, "y") ?? 0f);
+                svc.ShowContextMenu(id, MenuTemplateJson.Parse(request.Payload), x, y);
+                return "true";
+            }
+            default:
+                throw new BridgeHandlerException("Unknown menu command", BridgeErrorCode.UnknownCommand);
+        }
     }
 
     private string DispatchDialogBridge(BridgeRequest request)
@@ -575,6 +719,30 @@ public sealed class Runtime
             if (idx >= 0) return _windows[idx].Id;
         }
         throw new WindowNotFoundException();
+    }
+
+    /// <summary>The id of the primary (first/focused) window, or 1 when none are tracked.</summary>
+    private ulong PrimaryWindowId()
+    {
+        var focused = _windows.FirstOrDefault(w => w.Focused);
+        if (focused is not null) return focused.Id;
+        return _windows.Count > 0 ? _windows[0].Id : 1;
+    }
+
+    /// <summary>
+    /// Resolves the target window from a bridge payload selector, falling back
+    /// to the window that issued the command when no selector is supplied.
+    /// </summary>
+    private ulong ResolveWindowSelectorOrDefault(string payload, ulong callerWindowId)
+    {
+        if (JsonUtilities.UnsignedField(payload, "id") is ulong id) return id;
+        if (JsonUtilities.StringField(payload, "label") is string label)
+        {
+            var idx = FindWindowIndexByLabel(label);
+            if (idx >= 0) return _windows[idx].Id;
+            throw new WindowNotFoundException();
+        }
+        return callerWindowId;
     }
 
     private string OpenFileDialogFromJson(string payload)

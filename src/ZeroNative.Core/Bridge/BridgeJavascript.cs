@@ -51,19 +51,49 @@ public static class BridgeJavascript
     else entry.reject(Object.assign(new Error(response.error && response.error.message || 'Bridge error'), {{ code: response.error && response.error.code }}));
   }};
 
+  // Native events are delivered by the host as DOM CustomEvents (see
+  // IPlatformServices.EmitWindowEvent). `zero.on` is a thin wrapper that
+  // unwraps the CustomEvent detail and returns an unsubscribe function.
+  function on(name, handler) {{
+    var wrapped = function (e) {{ handler(e.detail); }};
+    window.addEventListener(name, wrapped);
+    return function () {{ window.removeEventListener(name, wrapped); }};
+  }}
+
   window.zero = Object.freeze({{
     invoke: invoke,
+    on: on,
     __installed: true,
     window: {{
       list: function () {{ return invoke('zero-native.window.list', null); }},
       create: function (opts) {{ return invoke('zero-native.window.create', opts); }},
       focus: function (selector) {{ return invoke('zero-native.window.focus', selector); }},
-      close: function (selector) {{ return invoke('zero-native.window.close', selector); }}
+      close: function (selector) {{ return invoke('zero-native.window.close', selector); }},
+      show: function (selector) {{ return invoke('zero-native.window.show', selector); }},
+      hide: function (selector) {{ return invoke('zero-native.window.hide', selector); }},
+      reload: function (selector) {{ return invoke('zero-native.window.reload', selector); }},
+      setTitle: function (opts) {{ return invoke('zero-native.window.setTitle', opts); }},
+      setSize: function (opts) {{ return invoke('zero-native.window.setSize', opts); }},
+      setPosition: function (opts) {{ return invoke('zero-native.window.setPosition', opts); }},
+      setResizable: function (opts) {{ return invoke('zero-native.window.setResizable', opts); }},
+      setAlwaysOnTop: function (opts) {{ return invoke('zero-native.window.setAlwaysOnTop', opts); }},
+      navigate: function (opts) {{ return invoke('zero-native.window.navigate', opts); }},
+      executeJs: function (opts) {{ return invoke('zero-native.window.executeJs', opts); }},
+      openDevtools: function (selector) {{ return invoke('zero-native.window.openDevtools', selector); }},
+      closeDevtools: function (selector) {{ return invoke('zero-native.window.closeDevtools', selector); }}
     }},
     dialog: {{
       openFile: function (opts) {{ return invoke('zero-native.dialog.openFile', opts); }},
       saveFile: function (opts) {{ return invoke('zero-native.dialog.saveFile', opts); }},
       showMessage: function (opts) {{ return invoke('zero-native.dialog.showMessage', opts); }}
+    }},
+    notification: {{
+      show: function (opts) {{ return invoke('zero-native.notification.show', opts); }},
+      close: function (opts) {{ return invoke('zero-native.notification.close', opts); }}
+    }},
+    menu: {{
+      setApplicationMenu: function (menu) {{ return invoke('zero-native.menu.setApplicationMenu', menu); }},
+      showContextMenu: function (opts) {{ return invoke('zero-native.menu.showContextMenu', opts); }}
     }}
   }});
 }})();

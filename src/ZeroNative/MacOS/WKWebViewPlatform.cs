@@ -38,6 +38,9 @@ internal sealed class WKWebViewPlatform : IPlatform, IPlatformServices
     private AssetServer? _assetServer;
     private string? _assetScheme;
     private MacTray? _tray;
+    private MacMenu? _menu;
+    private MacMenu? _contextMenu;
+    private MacNotifications? _notifications;
     private ulong _primaryWindowId = 1;
 
     private readonly Dictionary<ulong, WindowEntry> _windows = new();
@@ -183,10 +186,26 @@ internal sealed class WKWebViewPlatform : IPlatform, IPlatformServices
             options.DefaultFrame.Width,
             options.DefaultFrame.Height);
 
-        var nsWindowClass = ObjC.GetClass("NSWindow");
+        // A non-activating panel is an NSPanel subclass, not an NSWindow.
+        var windowClassName = options.NoActivate ? "NSPanel" : "NSWindow";
+        var nsWindowClass = ObjC.GetClass(windowClassName);
         var alloc = ObjC.MsgSend(nsWindowClass, ObjC.Sel("alloc"));
-        var mask = AppKit.NSWindowStyleMaskTitled | AppKit.NSWindowStyleMaskClosable | AppKit.NSWindowStyleMaskMiniaturizable;
-        if (options.Resizable) mask |= AppKit.NSWindowStyleMaskResizable;
+
+        nuint mask;
+        if (options.Frameless)
+        {
+            // Frameless windows drop the title bar entirely. Keep them resizable
+            // when requested so corner-drag still works.
+            mask = AppKit.NSWindowStyleMaskBorderless;
+            if (options.Resizable) mask |= AppKit.NSWindowStyleMaskResizable;
+        }
+        else
+        {
+            mask = AppKit.NSWindowStyleMaskTitled | AppKit.NSWindowStyleMaskClosable | AppKit.NSWindowStyleMaskMiniaturizable;
+            if (options.Resizable) mask |= AppKit.NSWindowStyleMaskResizable;
+            if (options.TransparentTitlebar) mask |= AppKit.NSWindowStyleMaskFullSizeContentView;
+        }
+        if (options.NoActivate) mask |= AppKit.NSWindowStyleMaskNonactivatingPanel;
 
         var nsWindow = ObjC.MsgSend_CGRect_NSUInteger(
             alloc,
@@ -197,6 +216,8 @@ internal sealed class WKWebViewPlatform : IPlatform, IPlatformServices
             false);
 
         ObjC.MsgSend(nsWindow, ObjC.Sel("setTitle:"), ObjC.NSString(options.ResolvedTitle(AppInfo.AppName)));
+
+        ApplyWindowChrome(nsWindow, options);
 
         var wkClass = ObjC.GetClass("WKWebView");
         var wkAlloc = ObjC.MsgSend(wkClass, ObjC.Sel("alloc"));
@@ -223,6 +244,46 @@ internal sealed class WKWebViewPlatform : IPlatform, IPlatformServices
             ScaleFactor = scale,
             Open = true,
         };
+    }
+
+    /// <summary>
+    /// Applies the optional <see cref="WindowOptions"/> chrome flags. Each block is
+    /// guarded so a window with no flags set behaves exactly as before.
+    /// </summary>
+    private static void ApplyWindowChrome(IntPtr nsWindow, WindowOptions options)
+    {
+        if (nsWindow == IntPtr.Zero) return;
+
+        if (options.TransparentTitlebar)
+        {
+            ObjC.MsgSend(nsWindow, ObjC.Sel("setTitlebarAppearsTransparent:"), (IntPtr)1);
+            // NSWindowTitleHidden = 1: hide the title text so content can bleed up.
+            ObjC.MsgSend(nsWindow, ObjC.Sel("setTitleVisibility:"), (IntPtr)1);
+        }
+
+        if (options.AlwaysOnTop)
+            ObjC.MsgSend(nsWindow, ObjC.Sel("setLevel:"), (IntPtr)AppKit.NSFloatingWindowLevel);
+
+        if (options.NoActivate)
+        {
+            // Non-activating panels float and stay out of the activation order.
+            if (ObjC.MsgSendBool(nsWindow, ObjC.Sel("respondsToSelector:"), ObjC.Sel("setFloatingPanel:")))
+                ObjC.MsgSend(nsWindow, ObjC.Sel("setFloatingPanel:"), (IntPtr)1);
+            if (ObjC.MsgSendBool(nsWindow, ObjC.Sel("respondsToSelector:"), ObjC.Sel("setHidesOnDeactivate:")))
+                ObjC.MsgSend(nsWindow, ObjC.Sel("setHidesOnDeactivate:"), IntPtr.Zero);
+        }
+
+        if (options.MinSize is { } min)
+        {
+            var size = new ObjC.CGSize { Width = min.Width, Height = min.Height };
+            ObjC.MsgSend_CGSize(nsWindow, ObjC.Sel("setContentMinSize:"), size);
+        }
+
+        if (options.MaxSize is { } max)
+        {
+            var size = new ObjC.CGSize { Width = max.Width, Height = max.Height };
+            ObjC.MsgSend_CGSize(nsWindow, ObjC.Sel("setContentMaxSize:"), size);
+        }
     }
 
     private WindowState BuildWindowState(ulong id)
@@ -333,6 +394,74 @@ internal sealed class WKWebViewPlatform : IPlatform, IPlatformServices
             throw new WindowNotFoundException();
         var rect = new ObjC.CGRect(frame.X, frame.Y, frame.Width, frame.Height);
         ObjC.MsgSend_CGRect_Bool(entry.NsWindow, ObjC.Sel("setFrame:display:"), rect, true);
+    }
+
+    private WindowEntry ResolveWindow(ulong windowId)
+        => _windows.TryGetValue(windowId, out var entry)
+            ? entry
+            : throw new WindowNotFoundException();
+
+    void IPlatformServices.ShowWindow(ulong windowId)
+        => ObjC.MsgSend(ResolveWindow(windowId).NsWindow, ObjC.Sel("orderFront:"), IntPtr.Zero);
+
+    void IPlatformServices.HideWindow(ulong windowId)
+        => ObjC.MsgSend(ResolveWindow(windowId).NsWindow, ObjC.Sel("orderOut:"), IntPtr.Zero);
+
+    void IPlatformServices.SetWindowTitle(ulong windowId, string title)
+    {
+        var entry = ResolveWindow(windowId);
+        ObjC.MsgSend(entry.NsWindow, ObjC.Sel("setTitle:"), ObjC.NSString(title));
+        entry.Title = title;
+    }
+
+    void IPlatformServices.SetWindowResizable(ulong windowId, bool resizable)
+    {
+        var entry = ResolveWindow(windowId);
+        var mask = (nuint)ObjC.MsgSendNInt(entry.NsWindow, ObjC.Sel("styleMask"));
+        if (resizable) mask |= AppKit.NSWindowStyleMaskResizable;
+        else mask &= ~AppKit.NSWindowStyleMaskResizable;
+        ObjC.MsgSend(entry.NsWindow, ObjC.Sel("setStyleMask:"), mask);
+    }
+
+    void IPlatformServices.SetWindowAlwaysOnTop(ulong windowId, bool alwaysOnTop)
+    {
+        var entry = ResolveWindow(windowId);
+        // NSFloatingWindowLevel = 3, NSNormalWindowLevel = 0.
+        var level = (nint)(alwaysOnTop ? 3 : 0);
+        ObjC.MsgSend(entry.NsWindow, ObjC.Sel("setLevel:"), (IntPtr)level);
+    }
+
+    void IPlatformServices.ReloadWindow(ulong windowId)
+        => ObjC.MsgSend(ResolveWindow(windowId).WebView, ObjC.Sel("reload"));
+
+    void IPlatformServices.NavigateWindow(ulong windowId, string url)
+        => LoadRemoteUrl(ResolveWindow(windowId).WebView, url);
+
+    void IPlatformServices.ExecuteJavaScript(ulong windowId, string script)
+    {
+        var entry = ResolveWindow(windowId);
+        ObjC.MsgSend(entry.WebView, ObjC.Sel("evaluateJavaScript:completionHandler:"), ObjC.NSString(script), IntPtr.Zero);
+    }
+
+    void IPlatformServices.OpenDevTools(ulong windowId)
+    {
+        var entry = ResolveWindow(windowId);
+        // macOS 13.3+ : -[WKWebView setInspectable:]. The Web Inspector itself is
+        // opened from Safari's Develop menu (or right-click → Inspect Element) once
+        // the view is marked inspectable — WebKit exposes no API to pop it open.
+        if (!ObjC.MsgSendBool(entry.WebView, ObjC.Sel("respondsToSelector:"), ObjC.Sel("setInspectable:")))
+            throw new UnsupportedServiceException(
+                "WKWebView developer tools require macOS 13.3+ (-setInspectable:).");
+        ObjC.MsgSend(entry.WebView, ObjC.Sel("setInspectable:"), (IntPtr)1);
+    }
+
+    void IPlatformServices.CloseDevTools(ulong windowId)
+    {
+        var entry = ResolveWindow(windowId);
+        if (ObjC.MsgSendBool(entry.WebView, ObjC.Sel("respondsToSelector:"), ObjC.Sel("setInspectable:")))
+            ObjC.MsgSend(entry.WebView, ObjC.Sel("setInspectable:"), IntPtr.Zero);
+        // The Web Inspector window is owned by Safari and cannot be closed via WebKit;
+        // marking the view non-inspectable is the closest supported operation.
     }
 
     void IPlatformServices.EmitWindowEvent(ulong windowId, string eventName, string detailJson)
@@ -505,6 +634,60 @@ internal sealed class WKWebViewPlatform : IPlatform, IPlatformServices
         _tray?.Dispose();
         _tray = null;
     }
+
+    // ---- Native menus ----
+
+    void IPlatformServices.SetApplicationMenu(MenuTemplate menu)
+    {
+        ArgumentNullException.ThrowIfNull(menu);
+        if (_app == IntPtr.Zero)
+            throw new UnsupportedServiceException("Application menu can only be set after the AppKit runloop is running.");
+
+        _menu ??= new MacMenu(commandId => _handler?.Invoke(new PlatformEvent.MenuAction(commandId)));
+        var nsMenu = _menu.BuildMainMenu(menu, AppInfo.AppName);
+        ObjC.MsgSend(_app, ObjC.Sel("setMainMenu:"), nsMenu);
+    }
+
+    void IPlatformServices.ShowContextMenu(ulong windowId, MenuTemplate menu, int x, int y)
+    {
+        ArgumentNullException.ThrowIfNull(menu);
+        var entry = ResolveWindow(windowId);
+        var contentView = ObjC.MsgSend(entry.NsWindow, ObjC.Sel("contentView"));
+        if (contentView == IntPtr.Zero)
+            throw new UnsupportedServiceException("Window has no content view to anchor a context menu.");
+
+        _contextMenu ??= new MacMenu(commandId => _handler?.Invoke(new PlatformEvent.MenuAction(commandId)));
+        var nsMenu = _contextMenu.BuildContextMenu(menu);
+
+        // The caller supplies top-left (x, y) coordinates; AppKit views are
+        // bottom-left origin (unless flipped), so flip Y against the view height.
+        var bounds = ObjC.MsgSend_RetCGRect(contentView, ObjC.Sel("bounds"));
+        var flipped = ObjC.MsgSendBool(contentView, ObjC.Sel("isFlipped"));
+        var location = new ObjC.CGPoint
+        {
+            X = x,
+            Y = flipped ? y : bounds.Height - y,
+        };
+
+        ObjC.MsgSendBool_IntPtr_CGPoint_IntPtr(
+            nsMenu,
+            ObjC.Sel("popUpMenuPositioningItem:atLocation:inView:"),
+            IntPtr.Zero,
+            location,
+            contentView);
+    }
+
+    // ---- Native notifications ----
+
+    uint IPlatformServices.ShowNotification(NotificationOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _notifications ??= new MacNotifications();
+        return _notifications.Show(options);
+    }
+
+    void IPlatformServices.CloseNotification(uint notificationId)
+        => _notifications?.Close(notificationId);
 
     // ---- Asset scheme handler ----
 

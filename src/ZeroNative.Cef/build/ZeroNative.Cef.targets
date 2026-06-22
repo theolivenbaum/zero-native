@@ -1,0 +1,16 @@
+<Project>
+  <!--
+    Auto-imported by consumers of the ZeroNative.Cef NuGet package. Pulls in the
+    shared packaging helpers (the same files shipped by the ZeroNative package):
+
+      ZeroNative.AppBundle.targets  - assemble a macOS .app during build/publish
+      ZeroNative.Pack.targets       - auto-pack publish output with Velopack
+                                      (Setup.exe / .app / AppImage) per RID
+
+    See ZeroNative.Pack.targets for the <ZeroNativeAutoPack> opt-in and options.
+  -->
+  <Import Project="$(MSBuildThisFileDirectory)ZeroNative.AppBundle.targets"
+          Condition="Exists('$(MSBuildThisFileDirectory)ZeroNative.AppBundle.targets')" />
+  <Import Project="$(MSBuildThisFileDirectory)ZeroNative.Pack.targets"
+          Condition="Exists('$(MSBuildThisFileDirectory)ZeroNative.Pack.targets')" />
+</Project>

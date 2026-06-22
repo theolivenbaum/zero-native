@@ -36,6 +36,15 @@ internal sealed class WebKitGtkPlatform : IPlatform, IPlatformServices
     private ulong _primaryWindowId = 1;
     private AyatanaIndicator? _tray;
 
+    // Native menus (GTK3). _menuVBox is the vertical box that stacks the menu bar
+    // above the webview; it is created lazily the first time an application menu
+    // is installed so default (menu-less) windows keep the single-child layout.
+    private LinuxMenus? _menus;
+    private IntPtr _menuVBox;
+    private IntPtr _menuBar;
+    // Context menus must keep their activate callbacks alive until dismissed.
+    private readonly List<object> _contextMenuKeepAlive = new();
+
     // Named delegates: Marshal.GetFunctionPointerForDelegate rejects generic Action/Func.
     //
     // The destroy hook returns int even though GTK3's "destroy" signal is void —
@@ -119,6 +128,7 @@ internal sealed class WebKitGtkPlatform : IPlatform, IPlatformServices
             Gtk.WindowMove(_window, (int)window.DefaultFrame.X, (int)window.DefaultFrame.Y);
 
         _webView = WebKit.WebViewNew();
+        ApplyWindowChrome(_window, _webView, window);
         Gtk.WindowSetChild(_window, _webView);
         _windows[window.Id] = _window;
         _windowIds[_window] = window.Id;
@@ -453,6 +463,68 @@ internal sealed class WebKitGtkPlatform : IPlatform, IPlatformServices
         Gtk.WindowMove(hwnd, (int)frame.X, (int)frame.Y);
     }
 
+    private IntPtr ResolveWindow(ulong windowId)
+    {
+        var hwnd = _windows.TryGetValue(windowId, out var w) ? w
+                 : windowId == _primaryWindowId ? _window
+                 : IntPtr.Zero;
+        if (hwnd == IntPtr.Zero) throw new WindowNotFoundException();
+        return hwnd;
+    }
+
+    void IPlatformServices.ShowWindow(ulong windowId)
+        => Gtk.WidgetShow(ResolveWindow(windowId));
+
+    void IPlatformServices.HideWindow(ulong windowId)
+        => Gtk.WidgetHide(ResolveWindow(windowId));
+
+    void IPlatformServices.SetWindowTitle(ulong windowId, string title)
+        => Gtk.WindowSetTitle(ResolveWindow(windowId), title);
+
+    void IPlatformServices.SetWindowResizable(ulong windowId, bool resizable)
+        => Gtk.WindowSetResizable(ResolveWindow(windowId), resizable);
+
+    void IPlatformServices.SetWindowAlwaysOnTop(ulong windowId, bool alwaysOnTop)
+        => Gtk.WindowSetKeepAbove(ResolveWindow(windowId), alwaysOnTop);
+
+    void IPlatformServices.ReloadWindow(ulong windowId)
+    {
+        _ = ResolveWindow(windowId);
+        if (_webView != IntPtr.Zero) WebKit.Reload(_webView);
+    }
+
+    void IPlatformServices.NavigateWindow(ulong windowId, string url)
+    {
+        _ = ResolveWindow(windowId);
+        if (_webView != IntPtr.Zero) WebKit.LoadUri(_webView, url);
+    }
+
+    void IPlatformServices.ExecuteJavaScript(ulong windowId, string script)
+    {
+        _ = ResolveWindow(windowId);
+        if (_webView != IntPtr.Zero) WebKit.RunJavaScript(_webView, script);
+    }
+
+    void IPlatformServices.OpenDevTools(ulong windowId)
+    {
+        _ = ResolveWindow(windowId);
+        if (_webView == IntPtr.Zero) return;
+        var inspector = WebKit.GetInspector(_webView);
+        if (inspector == IntPtr.Zero)
+            throw new UnsupportedServiceException("WebKit web inspector is unavailable for this view.");
+        WebKit.InspectorShow(inspector);
+    }
+
+    void IPlatformServices.CloseDevTools(ulong windowId)
+    {
+        _ = ResolveWindow(windowId);
+        if (_webView == IntPtr.Zero) return;
+        var inspector = WebKit.GetInspector(_webView);
+        if (inspector == IntPtr.Zero)
+            throw new UnsupportedServiceException("WebKit web inspector is unavailable for this view.");
+        WebKit.InspectorClose(inspector);
+    }
+
     void IPlatformServices.EmitWindowEvent(ulong windowId, string eventName, string detailJson)
     {
         if (_webView == IntPtr.Zero) return;
@@ -489,6 +561,121 @@ internal sealed class WebKitGtkPlatform : IPlatform, IPlatformServices
     {
         _tray?.Dispose();
         _tray = null;
+    }
+
+    /// <summary>
+    /// Applies the chrome flags from <see cref="WindowOptions"/> at creation time.
+    /// Each flag is applied only when set so a default window's appearance is
+    /// unchanged. GTK4 owns most of these via the compositor — unsupported flags
+    /// throw or no-op with a comment.
+    /// </summary>
+    private static void ApplyWindowChrome(IntPtr window, IntPtr content, WindowOptions options)
+    {
+        // Frameless: drop the title bar / WM decorations.
+        if (options.Frameless)
+        {
+            if (Gtk.IsGtk4)
+                throw new UnsupportedServiceException(
+                    "Frameless windows are not implemented on the GTK4 backend.");
+            Gtk.Gtk3WindowSetDecorated(window, false);
+        }
+
+        // Always-on-top: GTK3 keep-above; GTK4 throws (WM owns stacking).
+        if (options.AlwaysOnTop)
+            Gtk.WindowSetKeepAbove(window, true); // throws on GTK4 by design
+
+        // Minimum content size: a size-request on the content widget.
+        if (options.MinSize is { } min && !Gtk.IsGtk4)
+            Gtk.Gtk3WidgetSetSizeRequest(content, (int)min.Width, (int)min.Height);
+
+        // Min/Max enforced at the WM level via geometry hints (GTK3 only). MaxSize
+        // is otherwise compositor-owned; we set hints best-effort so tiling/strict
+        // WMs honour them, and skip entirely on GTK4.
+        if (!Gtk.IsGtk4 && (options.MinSize is not null || options.MaxSize is not null))
+        {
+            var geom = default(Gtk.GdkGeometry);
+            int mask = 0;
+            if (options.MinSize is { } mn)
+            {
+                geom.MinWidth = (int)mn.Width;
+                geom.MinHeight = (int)mn.Height;
+                mask |= Gtk.GdkHintMinSize;
+            }
+            if (options.MaxSize is { } mx)
+            {
+                geom.MaxWidth = (int)mx.Width;
+                geom.MaxHeight = (int)mx.Height;
+                mask |= Gtk.GdkHintMaxSize;
+            }
+            Gtk.Gtk3WindowSetGeometryHints(window, IntPtr.Zero, ref geom, mask);
+        }
+
+        // TransparentTitlebar / NoActivate: no clean cross-WM GTK primitive.
+        // TransparentTitlebar would require a custom GtkHeaderBar with CSS, and
+        // NoActivate (a non-activating panel) is an X11/layer-shell concept the
+        // plain GtkWindow API doesn't expose. Skipped best-effort.
+    }
+
+    uint IPlatformServices.ShowNotification(NotificationOptions options)
+        => LinuxNotifications.Show(options);
+
+    void IPlatformServices.CloseNotification(uint notificationId)
+        => LinuxNotifications.Close(notificationId);
+
+    void IPlatformServices.SetApplicationMenu(MenuTemplate menu)
+    {
+        if (Gtk.IsGtk4)
+            throw new UnsupportedServiceException(
+                "Application menus are only implemented on the GTK3 backend (GTK4 uses " +
+                "GMenu models + GtkPopoverMenu, which is not yet ported).");
+        if (_window == IntPtr.Zero)
+            throw new WindowNotFoundException();
+
+        _menus ??= new LinuxMenus(id => _handler?.Invoke(new PlatformEvent.MenuAction(id)));
+
+        // First menu install: re-parent the webview into a vertical box so the
+        // menu bar can sit above it. Default windows keep their single-child
+        // layout because this only runs when a menu is actually set.
+        if (_menuVBox == IntPtr.Zero)
+        {
+            _menuVBox = Gtk.Gtk3BoxNew(Gtk.GtkOrientationVertical, 0);
+            // Hold a ref on the webview across the re-parent so container_remove
+            // doesn't drop its last reference and destroy it.
+            Gtk.GObjectRef(_webView);
+            Gtk.Gtk3ContainerRemove(_window, _webView);
+            Gtk.Gtk3BoxPackStart(_menuVBox, _webView, expand: true, fill: true, padding: 0);
+            Gtk.GObjectUnref(_webView);
+            Gtk.WindowSetChild(_window, _menuVBox);
+        }
+        else if (_menuBar != IntPtr.Zero)
+        {
+            // Replacing an existing menu: tear down the old bar.
+            Gtk.Gtk3ContainerRemove(_menuVBox, _menuBar);
+            _menuBar = IntPtr.Zero;
+        }
+
+        _menuBar = _menus.BuildMenuBar(menu);
+        Gtk.Gtk3BoxPackStart(_menuVBox, _menuBar, expand: false, fill: false, padding: 0);
+        Gtk.Gtk3WidgetShowAllPublic(_menuVBox);
+    }
+
+    void IPlatformServices.ShowContextMenu(ulong windowId, MenuTemplate menu, int x, int y)
+    {
+        if (Gtk.IsGtk4)
+            throw new UnsupportedServiceException(
+                "Context menus are only implemented on the GTK3 backend (GTK4 uses " +
+                "GMenu models + GtkPopoverMenu, which is not yet ported).");
+        _ = ResolveWindow(windowId);
+
+        _menus ??= new LinuxMenus(id => _handler?.Invoke(new PlatformEvent.MenuAction(id)));
+
+        // gtk_menu_popup_at_pointer positions relative to the current pointer
+        // event rather than absolute (x,y); the GTK3 widget API has no reliable
+        // screen-coordinate popup, so the requested coordinates are advisory.
+        var popup = _menus.BuildPopupMenu(menu, out var keepAlive);
+        _contextMenuKeepAlive.Clear();
+        _contextMenuKeepAlive.AddRange(keepAlive);
+        Gtk.Gtk3MenuPopupAtPointer(popup, IntPtr.Zero);
     }
 
     void IPlatformServices.ConfigureSecurityPolicy(SecurityPolicy policy) => _policy = policy;

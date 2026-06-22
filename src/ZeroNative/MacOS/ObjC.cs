@@ -112,6 +112,10 @@ internal static partial class ObjC
     [LibraryImport(ObjCLib, EntryPoint = "objc_msgSend")]
     public static partial IntPtr MsgSend_CGRect_Bool(IntPtr target, IntPtr sel, CGRect frame, [MarshalAs(UnmanagedType.U1)] bool display);
 
+    // -[NSWindow setContentMinSize:]/setContentMaxSize: take a CGSize by value.
+    [LibraryImport(ObjCLib, EntryPoint = "objc_msgSend")]
+    public static partial IntPtr MsgSend_CGSize(IntPtr target, IntPtr sel, CGSize size);
+
     // CGRect-returning message send. Both x86_64 and arm64 macOS return CGRect by value
     // through the standard struct-return convention so the regular objc_msgSend works.
     [LibraryImport(ObjCLib, EntryPoint = "objc_msgSend")]
@@ -122,6 +126,11 @@ internal static partial class ObjC
 
     [LibraryImport(ObjCLib, EntryPoint = "objc_msgSend")]
     public static partial IntPtr MsgSend(IntPtr target, IntPtr sel, IntPtr arg1, nuint arg2);
+
+    // -[NSMenu popUpMenuPositioningItem:atLocation:inView:] takes a CGPoint by value.
+    [LibraryImport(ObjCLib, EntryPoint = "objc_msgSend")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static partial bool MsgSendBool_IntPtr_CGPoint_IntPtr(IntPtr target, IntPtr sel, IntPtr item, CGPoint location, IntPtr view);
 
     public static IntPtr NSString(string s)
     {
@@ -180,5 +189,64 @@ internal static partial class ObjC
         if (nsUrl == IntPtr.Zero) return null;
         var s = MsgSend(nsUrl, Sel("absoluteString"));
         return ReadNSString(s);
+    }
+
+    // ---- Minimal Objective-C block support ----
+    //
+    // Some APIs (e.g. -[UNUserNotificationCenter requestAuthorizationWithOptions:completionHandler:])
+    // require a non-nil block. We synthesize a global (statically allocated) block whose
+    // invoke function points at a managed delegate. Global blocks are never copied or freed
+    // by the runtime, so a long-lived pinned allocation is safe.
+
+    [LibraryImport(ObjCLib, EntryPoint = "objc_msgSend")]
+    public static partial IntPtr MsgSend_BlockArgs(IntPtr target, IntPtr sel, nuint options, IntPtr block);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BlockLiteral
+    {
+        public IntPtr Isa;
+        public int Flags;
+        public int Reserved;
+        public IntPtr Invoke;
+        public IntPtr Descriptor;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BlockDescriptor
+    {
+        public nuint Reserved;
+        public nuint Size;
+    }
+
+    private const int BLOCK_IS_GLOBAL = 1 << 28;
+    private const int BLOCK_HAS_SIGNATURE = 1 << 30;
+
+    /// <summary>
+    /// Creates a heap-allocated global Objective-C block wrapping <paramref name="invoke"/>.
+    /// The returned pointer (and the held delegate) must be kept alive by the caller for the
+    /// block's lifetime; this is intended for app-lifetime singletons.
+    /// </summary>
+    public static IntPtr CreateGlobalBlock(Delegate invoke)
+    {
+        var isa = NativeLibrary.GetExport(NativeLibrary.Load(ObjCLib), "_NSConcreteGlobalBlock");
+
+        var descPtr = Marshal.AllocHGlobal(Marshal.SizeOf<BlockDescriptor>());
+        Marshal.StructureToPtr(new BlockDescriptor
+        {
+            Reserved = 0,
+            Size = (nuint)Marshal.SizeOf<BlockLiteral>(),
+        }, descPtr, false);
+
+        var literal = new BlockLiteral
+        {
+            Isa = isa,
+            Flags = BLOCK_IS_GLOBAL,
+            Reserved = 0,
+            Invoke = Marshal.GetFunctionPointerForDelegate(invoke),
+            Descriptor = descPtr,
+        };
+        var blockPtr = Marshal.AllocHGlobal(Marshal.SizeOf<BlockLiteral>());
+        Marshal.StructureToPtr(literal, blockPtr, false);
+        return blockPtr;
     }
 }

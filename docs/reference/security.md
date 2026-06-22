@@ -18,10 +18,13 @@ Bundled constants live on `ZeroNative.Security.Permissions`:
 
 | Permission | Grants |
 |---|---|
-| `Permissions.Window` | `window` – window create / focus / close |
+| `Permissions.Window` | `window` – window create / focus / close / show / hide / resize / navigate / executeJs |
 | `Permissions.Filesystem` | `filesystem` – file system access from bridge handlers |
 | `Permissions.Clipboard` | `clipboard` – clipboard read / write |
 | `Permissions.Network` | `network` – native HTTP / socket access |
+| `Permissions.Notifications` | `notifications` – native OS notifications |
+| `Permissions.Menu` | `menu` – application / context menus |
+| `Permissions.DevTools` | `devtools` – open / close the web inspector |
 
 Custom permissions are plain strings using reverse-DNS names
 (e.g. `"com.example.my-permission"`). Use the smallest set that covers your app.
@@ -63,11 +66,16 @@ for handlers that touch no native state.
 
 The runtime ships built-in command families:
 
-- `zero-native.window.*` – `list`, `create`, `focus`, `close`.
+- `zero-native.window.*` – `list`, `create`, `focus`, `close`, `show`, `hide`,
+  `reload`, `setTitle`, `setSize`, `setPosition`, `setResizable`,
+  `setAlwaysOnTop`, `navigate`, `executeJs`, `openDevtools`, `closeDevtools`.
 - `zero-native.dialog.*` – `openFile`, `saveFile`, `showMessage`.
+- `zero-native.notification.*` – `show`, `close` (`notifications` permission).
+- `zero-native.menu.*` – `setApplicationMenu`, `showContextMenu` (`menu` permission).
 
 Window commands accept the `JsWindowApi` shortcut (any allowed origin + the
-`window` permission), or an explicit `BuiltinBridge` policy.
+`window` permission), or an explicit `BuiltinBridge` policy. The two DevTools
+verbs require the dedicated `devtools` permission rather than `window`.
 
 Dialog commands are **always default-deny**. They require an explicit
 `BuiltinBridge` entry:

@@ -48,14 +48,32 @@ internal static partial class Win32
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MINMAXINFO
+    {
+        public POINT ptReserved;
+        public POINT ptMaxSize;
+        public POINT ptMaxPosition;
+        public POINT ptMinTrackSize;
+        public POINT ptMaxTrackSize;
+    }
+
     private const uint WM_DESTROY = 0x0002;
     private const uint WM_SIZE = 0x0005;
     private const uint WM_MOVE = 0x0003;
     private const uint WM_CLOSE = 0x0010;
     private const uint WM_ACTIVATE = 0x0006;
     private const uint WM_DPICHANGED = 0x02E0;
+    private const uint WM_COMMAND = 0x0111;
+    private const uint WM_GETMINMAXINFO = 0x0024;
     public const uint WM_TRAYICON = 0x0400 + 1;
+    public const uint WM_NOTIFICATION = 0x0400 + 2;
     private const uint WS_OVERLAPPEDWINDOW = 0x00CF0000;
+    private const uint WS_POPUP = 0x80000000;
+    private const uint WS_EX_NOACTIVATE = 0x08000000;
     private const int CW_USEDEFAULT = unchecked((int)0x80000000);
     private const int SW_NORMAL = 1;
     private const int SW_HIDE = 0;
@@ -113,6 +131,22 @@ internal static partial class Win32
 
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
+
+    private const int GWL_STYLE = -16;
+    private const int WS_THICKFRAME = 0x00040000;
+    private const int WS_MAXIMIZEBOX = 0x00010000;
+    private const int SW_SHOW = 5;
+
+    [DllImport(User32, SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtrW(IntPtr hWnd, int nIndex);
+
+    [DllImport(User32, SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
     [DllImport(User32)]
     private static extern int SetForegroundWindow(IntPtr hWnd);
@@ -122,6 +156,50 @@ internal static partial class Win32
 
     [DllImport(User32)]
     private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+    // --- Native menu interop (mirrors Win32Tray's menu machinery) ---
+
+    private const uint MF_STRING = 0x00000000;
+    private const uint MF_SEPARATOR = 0x00000800;
+    private const uint MF_GRAYED = 0x00000001;
+    private const uint MF_POPUP = 0x00000010;
+    private const uint MF_CHECKED = 0x00000008;
+    private const uint TPM_LEFTALIGN = 0x0000;
+    private const uint TPM_TOPALIGN = 0x0000;
+    private const uint TPM_RIGHTBUTTON = 0x0002;
+    private const uint TPM_RETURNCMD = 0x0100;
+
+    [DllImport(User32)]
+    private static extern IntPtr CreateMenu();
+
+    [DllImport(User32)]
+    private static extern IntPtr CreatePopupMenu();
+
+    [DllImport(User32, CharSet = CharSet.Unicode)]
+    private static extern int AppendMenuW(IntPtr hMenu, uint uFlags, IntPtr uIDNewItem, string? lpNewItem);
+
+    [DllImport(User32)]
+    private static extern int DestroyMenu(IntPtr hMenu);
+
+    [DllImport(User32)]
+    private static extern IntPtr GetMenu(IntPtr hWnd);
+
+    [DllImport(User32)]
+    private static extern int SetMenu(IntPtr hWnd, IntPtr hMenu);
+
+    [DllImport(User32)]
+    private static extern int DrawMenuBar(IntPtr hWnd);
+
+    [DllImport(User32)]
+    private static extern int TrackPopupMenu(IntPtr hMenu, uint uFlags, int x, int y, int nReserved, IntPtr hWnd, IntPtr prcRect);
+
+    // --- DWM (best-effort transparent / extended-frame title bar) ---
+
+    [DllImport("dwmapi.dll", PreserveSig = true)]
+    private static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS margins);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MARGINS { public int Left, Right, Top, Bottom; }
 
     [DllImport(Shcore, PreserveSig = true)]
     private static extern int SetProcessDpiAwareness(int value);
@@ -137,9 +215,17 @@ internal static partial class Win32
         Action<bool>? OnActivate = null,
         Action<uint>? OnDpiChanged = null,
         Action? OnClose = null,
-        Action<uint>? OnTrayMessage = null);
+        Action<uint>? OnTrayMessage = null,
+        Action<uint>? OnMenuCommand = null,
+        Action<uint>? OnNotificationMessage = null);
 
     private static readonly Dictionary<IntPtr, WindowCallbacks> _callbacks = new();
+
+    /// <summary>
+    /// Per-window minimum/maximum tracking sizes in physical pixels, enforced via
+    /// <c>WM_GETMINMAXINFO</c>. A zero value means "no constraint".
+    /// </summary>
+    private static readonly Dictionary<IntPtr, (int minW, int minH, int maxW, int maxH)> _sizeConstraints = new();
     private static IntPtr _wndProcPtr;
     private static bool _classRegistered;
     private static readonly string ClassName = "ZeroNativeWindow";
@@ -186,6 +272,18 @@ internal static partial class Win32
                     cb.OnClose?.Invoke();
                     DestroyWindow(hWnd);
                     return IntPtr.Zero;
+                case WM_COMMAND:
+                {
+                    // Menu commands arrive with the high word of wParam == 0.
+                    var notifyCode = (int)((wParam.ToInt64() >> 16) & 0xFFFF);
+                    var cmdId = (uint)(wParam.ToInt64() & 0xFFFF);
+                    if (notifyCode == 0 && cmdId != 0 && cb.OnMenuCommand is not null)
+                    {
+                        cb.OnMenuCommand(cmdId);
+                        return IntPtr.Zero;
+                    }
+                    break;
+                }
             }
 
             if (msg == WM_TRAYICON && cb.OnTrayMessage is not null)
@@ -193,10 +291,28 @@ internal static partial class Win32
                 cb.OnTrayMessage((uint)(lParam.ToInt64() & 0xFFFFFFFF));
                 return IntPtr.Zero;
             }
+
+            if (msg == WM_NOTIFICATION && cb.OnNotificationMessage is not null)
+            {
+                cb.OnNotificationMessage((uint)(lParam.ToInt64() & 0xFFFFFFFF));
+                return IntPtr.Zero;
+            }
+        }
+
+        if (msg == WM_GETMINMAXINFO && _sizeConstraints.TryGetValue(hWnd, out var c))
+        {
+            var info = Marshal.PtrToStructure<MINMAXINFO>(lParam);
+            if (c.minW > 0) info.ptMinTrackSize.X = c.minW;
+            if (c.minH > 0) info.ptMinTrackSize.Y = c.minH;
+            if (c.maxW > 0) info.ptMaxTrackSize.X = c.maxW;
+            if (c.maxH > 0) info.ptMaxTrackSize.Y = c.maxH;
+            Marshal.StructureToPtr(info, lParam, false);
+            return IntPtr.Zero;
         }
 
         if (msg == WM_DESTROY)
         {
+            _sizeConstraints.Remove(hWnd);
             if (_callbacks.Remove(hWnd) && hWnd != IntPtr.Zero)
                 _openWindows--;
             if (hWnd == _primaryHwnd || _openWindows <= 0)
@@ -236,20 +352,78 @@ internal static partial class Win32
         _classRegistered = true;
     }
 
+    /// <summary>Chrome flags honored at window-creation time.</summary>
+    public readonly record struct WindowChrome(
+        bool Resizable = true,
+        bool Frameless = false,
+        bool AlwaysOnTop = false,
+        bool NoActivate = false,
+        bool TransparentTitlebar = false,
+        int MinWidth = 0,
+        int MinHeight = 0,
+        int MaxWidth = 0,
+        int MaxHeight = 0);
+
     public static IntPtr CreateTopLevelWindow(string title, int width, int height, int x = CW_USEDEFAULT, int y = CW_USEDEFAULT, bool primary = true)
+        => CreateTopLevelWindow(title, width, height, x, y, primary, default);
+
+    public static IntPtr CreateTopLevelWindow(
+        string title, int width, int height, int x, int y, bool primary, WindowChrome chrome)
     {
         EnsureDpiAwareness();
         EnsureClassRegistered();
+
+        // Default windows keep the original WS_OVERLAPPEDWINDOW behavior; only
+        // diverge when a chrome flag is set so unflagged windows are unchanged.
+        uint style;
+        if (chrome.Frameless)
+        {
+            // WS_POPUP loses the caption/border; keep WS_THICKFRAME so a frameless
+            // window can still be resized when the caller asked for it.
+            style = WS_POPUP;
+            if (chrome.Resizable) style |= (uint)WS_THICKFRAME;
+        }
+        else
+        {
+            style = WS_OVERLAPPEDWINDOW;
+            if (!chrome.Resizable) style &= ~(uint)(WS_THICKFRAME | WS_MAXIMIZEBOX);
+        }
+
+        uint exStyle = 0;
+        if (chrome.NoActivate) exStyle |= WS_EX_NOACTIVATE;
+
         var hwnd = CreateWindowExW(
-            0,
+            exStyle,
             ClassName,
             title,
-            WS_OVERLAPPEDWINDOW,
+            style,
             x, y, width, height,
             IntPtr.Zero, IntPtr.Zero,
             GetModuleHandleW(null), IntPtr.Zero);
-        ShowWindow(hwnd, SW_NORMAL);
+
+        if (chrome.MinWidth > 0 || chrome.MinHeight > 0 || chrome.MaxWidth > 0 || chrome.MaxHeight > 0)
+            _sizeConstraints[hwnd] = (chrome.MinWidth, chrome.MinHeight, chrome.MaxWidth, chrome.MaxHeight);
+
+        if (chrome.TransparentTitlebar)
+        {
+            // Best-effort: extend the DWM frame into the client area so the title
+            // bar blends with content. Real "transparent titlebar" parity would
+            // need custom non-client painting (WM_NCCALCSIZE); that is out of scope.
+            try
+            {
+                var m = new MARGINS { Left = 0, Right = 0, Top = 1, Bottom = 0 };
+                DwmExtendFrameIntoClientArea(hwnd, ref m);
+            }
+            catch { /* dwmapi may be unavailable; ignore */ }
+        }
+
+        // NoActivate windows should appear without stealing focus.
+        ShowWindow(hwnd, chrome.NoActivate ? 8 /* SW_SHOWNA */ : SW_NORMAL);
         UpdateWindow(hwnd);
+
+        if (chrome.AlwaysOnTop)
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
         if (primary && _primaryHwnd == IntPtr.Zero) _primaryHwnd = hwnd;
         _openWindows++;
         return hwnd;
@@ -299,5 +473,128 @@ internal static partial class Win32
         => SetWindowPos(hwnd, IntPtr.Zero, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 
     public static void SetTitle(IntPtr hwnd, string title) => SetWindowTextW(hwnd, title);
+
+    public static void ShowWindowVisible(IntPtr hwnd) => ShowWindow(hwnd, SW_SHOW);
+
+    public static void HideWindowVisible(IntPtr hwnd) => ShowWindow(hwnd, SW_HIDE);
+
+    public static void SetAlwaysOnTop(IntPtr hwnd, bool alwaysOnTop)
+        => SetWindowPos(
+            hwnd,
+            alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+            0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+    public static void SetResizable(IntPtr hwnd, bool resizable)
+    {
+        var style = GetWindowLongPtrW(hwnd, GWL_STYLE).ToInt64();
+        if (resizable) style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+        else style &= ~((long)(WS_THICKFRAME | WS_MAXIMIZEBOX));
+        SetWindowLongPtrW(hwnd, GWL_STYLE, new IntPtr(style));
+        // Force the frame to recompute so the change takes effect immediately.
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+
+    // --- Native menus ---
+
+    /// <summary>
+    /// Describes a single appendable leaf/submenu entry, already lowered from the
+    /// Core <c>MenuItemTemplate</c> tree so this file stays Core-type agnostic.
+    /// </summary>
+    public sealed record MenuNode(
+        string CommandId,
+        string Label,
+        bool IsSeparator,
+        bool IsSubmenu,
+        bool Enabled,
+        bool Checked,
+        IReadOnlyList<MenuNode> Children);
+
+    /// <summary>
+    /// Builds an HMENU from <paramref name="nodes"/>. <paramref name="topLevel"/>
+    /// chooses <c>CreateMenu</c> (menu bar) vs <c>CreatePopupMenu</c> (context).
+    /// Each clickable leaf is assigned a fresh numeric command id mapped back to
+    /// its string id in <paramref name="commandMap"/>; menu commands route through
+    /// the shared WndProc as <c>WM_COMMAND</c>.
+    /// </summary>
+    private static IntPtr BuildMenu(
+        IReadOnlyList<MenuNode> nodes,
+        bool topLevel,
+        Dictionary<uint, string> commandMap,
+        ref uint nextCommandId)
+    {
+        var hMenu = topLevel ? CreateMenu() : CreatePopupMenu();
+        foreach (var node in nodes)
+        {
+            if (node.IsSeparator)
+            {
+                AppendMenuW(hMenu, MF_SEPARATOR, IntPtr.Zero, null);
+                continue;
+            }
+
+            if (node.IsSubmenu && node.Children.Count > 0)
+            {
+                var sub = BuildMenu(node.Children, topLevel: false, commandMap, ref nextCommandId);
+                var subFlags = MF_POPUP | MF_STRING | (node.Enabled ? 0u : MF_GRAYED);
+                AppendMenuW(hMenu, subFlags, sub, node.Label);
+                continue;
+            }
+
+            var cmdId = nextCommandId++;
+            commandMap[cmdId] = node.CommandId;
+            var flags = MF_STRING
+                | (node.Enabled ? 0u : MF_GRAYED)
+                | (node.Checked ? MF_CHECKED : 0u);
+            AppendMenuW(hMenu, flags, (IntPtr)cmdId, node.Label);
+        }
+        return hMenu;
+    }
+
+    /// <summary>
+    /// Installs <paramref name="nodes"/> as the window's menu bar. Returns the
+    /// commandId-&gt;string-id map for routing <c>WM_COMMAND</c>.
+    /// </summary>
+    public static Dictionary<uint, string> SetApplicationMenu(IntPtr hwnd, IReadOnlyList<MenuNode> nodes)
+    {
+        // Replace any previously installed menu so repeated calls don't leak.
+        var existing = GetMenu(hwnd);
+        if (existing != IntPtr.Zero) { SetMenu(hwnd, IntPtr.Zero); DestroyMenu(existing); }
+
+        var commandMap = new Dictionary<uint, string>();
+        uint next = 1; // command id 0 is reserved (treated as "no command").
+        var hMenu = BuildMenu(nodes, topLevel: true, commandMap, ref next);
+        SetMenu(hwnd, hMenu);
+        DrawMenuBar(hwnd);
+        return commandMap;
+    }
+
+    /// <summary>
+    /// Pops up a context menu at the given screen coordinates and returns the
+    /// commandId-&gt;string-id map. The selected command arrives synchronously and
+    /// is returned directly (TPM_RETURNCMD), so the caller maps it without WM_COMMAND.
+    /// </summary>
+    public static (Dictionary<uint, string> map, uint selectedCommand) TrackContextMenu(
+        IntPtr hwnd, IReadOnlyList<MenuNode> nodes, int x, int y)
+    {
+        var commandMap = new Dictionary<uint, string>();
+        uint next = 1;
+        var hMenu = BuildMenu(nodes, topLevel: false, commandMap, ref next);
+        try
+        {
+            // Foreground + TPM_RETURNCMD is the documented pattern for a modal
+            // context menu (also used by Win32Tray).
+            SetForegroundWindow(hwnd);
+            var cmd = TrackPopupMenu(
+                hMenu,
+                TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                x, y, 0, hwnd, IntPtr.Zero);
+            return (commandMap, (uint)cmd);
+        }
+        finally
+        {
+            DestroyMenu(hMenu);
+        }
+    }
 }
 #endif

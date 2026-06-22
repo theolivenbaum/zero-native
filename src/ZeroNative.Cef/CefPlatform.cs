@@ -251,6 +251,89 @@ public sealed class CefPlatform : IPlatform, IPlatformServices, IDisposable
         CefNativeWindow.SetFrame(handle, frame);
     }
 
+    // --- Deno BrowserWindow-style runtime window control ---
+
+    void IPlatformServices.ShowWindow(ulong windowId)
+    {
+        var handle = NativeHandle(windowId);
+        CefNativeWindow.SetVisible(handle, true);
+    }
+
+    void IPlatformServices.HideWindow(ulong windowId)
+    {
+        var handle = NativeHandle(windowId);
+        CefNativeWindow.SetVisible(handle, false);
+    }
+
+    void IPlatformServices.SetWindowTitle(ulong windowId, string title)
+    {
+        var handle = NativeHandle(windowId);
+        CefNativeWindow.SetTitle(handle, title);
+    }
+
+    void IPlatformServices.SetWindowResizable(ulong windowId, bool resizable)
+    {
+        var handle = NativeHandle(windowId);
+        CefNativeWindow.SetResizable(handle, resizable);
+    }
+
+    void IPlatformServices.SetWindowAlwaysOnTop(ulong windowId, bool alwaysOnTop)
+    {
+        var handle = NativeHandle(windowId);
+        CefNativeWindow.SetAlwaysOnTop(handle, alwaysOnTop);
+    }
+
+    void IPlatformServices.ReloadWindow(ulong windowId)
+    {
+        var browser = ResolveBrowser(windowId);
+        browser.Reload();
+    }
+
+    void IPlatformServices.NavigateWindow(ulong windowId, string url)
+    {
+        var browser = ResolveBrowser(windowId);
+        // Navigation policy is enforced by OnBeforeBrowse / OnBeforePopup.
+        browser.GetMainFrame().LoadUrl(url);
+    }
+
+    void IPlatformServices.ExecuteJavaScript(ulong windowId, string script)
+    {
+        var browser = ResolveBrowser(windowId);
+        browser.GetMainFrame().ExecuteJavaScript(script, "zero://inline", 0);
+    }
+
+    void IPlatformServices.OpenDevTools(ulong windowId)
+    {
+        var browser = ResolveBrowser(windowId);
+        var windowInfo = CefWindowInfo.Create();
+        windowInfo.SetAsPopup(IntPtr.Zero, "Developer Tools");
+        var client = new CefClientImpl(
+            onCreated: _ => { },
+            onBridge: (_, _) => { },
+            policyAccessor: () => _policy);
+        browser.GetHost().ShowDevTools(windowInfo, client, new CefBrowserSettings(), new CefPoint(0, 0));
+    }
+
+    void IPlatformServices.CloseDevTools(ulong windowId)
+    {
+        var browser = ResolveBrowser(windowId);
+        browser.GetHost().CloseDevTools();
+    }
+
+    /// <summary>Resolves the browser for a window, throwing if it is unknown.</summary>
+    private CefBrowser ResolveBrowser(ulong windowId)
+        => _browsers.TryGetValue(windowId, out var b) ? b : throw new WindowNotFoundException();
+
+    /// <summary>Resolves the native toplevel window handle for a window, throwing if unavailable.</summary>
+    private IntPtr NativeHandle(ulong windowId)
+    {
+        var browser = ResolveBrowser(windowId);
+        var handle = browser.GetHost().GetWindowHandle();
+        if (handle == IntPtr.Zero)
+            throw new UnsupportedServiceException("CEF browser has no native window handle yet");
+        return handle;
+    }
+
     void IPlatformServices.CloseWindow(ulong windowId)
     {
         if (_browsers.TryGetValue(windowId, out var browser))

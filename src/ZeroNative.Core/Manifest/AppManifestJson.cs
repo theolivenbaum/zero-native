@@ -275,6 +275,14 @@ public static class AppManifestJson
         public bool? Resizable { get; set; }
         public bool? RestoreState { get; set; }
         public string? RestorePolicy { get; set; }
+        public bool? Frameless { get; set; }
+        public bool? AlwaysOnTop { get; set; }
+        public bool? TransparentTitlebar { get; set; }
+        public bool? NoActivate { get; set; }
+        public float? MinWidth { get; set; }
+        public float? MinHeight { get; set; }
+        public float? MaxWidth { get; set; }
+        public float? MaxHeight { get; set; }
 
         public ManifestWindow ToWindow()
             => new(
@@ -286,7 +294,15 @@ public static class AppManifestJson
                 Y,
                 Resizable ?? true,
                 RestoreState ?? true,
-                ParseRestorePolicy(RestorePolicy));
+                ParseRestorePolicy(RestorePolicy),
+                Frameless ?? false,
+                AlwaysOnTop ?? false,
+                TransparentTitlebar ?? false,
+                NoActivate ?? false,
+                MinWidth,
+                MinHeight,
+                MaxWidth,
+                MaxHeight);
     }
 
     internal sealed class CefDto

@@ -154,7 +154,57 @@ page script runs.
 ## Built-in commands
 
 The runtime ships with command families under the
-`zero-native.window.*` and `zero-native.dialog.*` namespaces.
+`zero-native.window.*`, `zero-native.dialog.*`, `zero-native.notification.*`,
+and `zero-native.menu.*` namespaces.
+
+### Window control (`zero-native.window.*`)
+
+Beyond `list` / `create` / `focus` / `close`, the window namespace mirrors
+Deno Desktop's `BrowserWindow` control surface:
+
+| Command | Payload | Effect |
+|---|---|---|
+| `show` / `hide` | `{ id?, label? }` | Show / hide the window. |
+| `reload` | `{ id?, label? }` | Reload the web content. |
+| `setTitle` | `{ id?, label?, title }` | Update the title. |
+| `setSize` | `{ id?, label?, width, height }` | Resize. |
+| `setPosition` | `{ id?, label?, x, y }` | Move. |
+| `setResizable` | `{ id?, label?, resizable }` | Toggle resizing. |
+| `setAlwaysOnTop` | `{ id?, label?, alwaysOnTop }` | Toggle always-on-top. |
+| `navigate` | `{ id?, label?, url }` | Navigate (subject to the navigation policy). |
+| `executeJs` | `{ id?, label?, script }` | Run JavaScript in the window. |
+| `openDevtools` / `closeDevtools` | `{ id?, label? }` | Toggle developer tools. |
+
+When the selector (`id` / `label`) is omitted the command targets the window
+that issued it. The matching JS helpers are `window.zero.window.show(...)`,
+`.setTitle(...)`, `.executeJs(...)`, etc.
+
+DevTools commands (`openDevtools` / `closeDevtools`) are gated by a dedicated
+`devtools` permission rather than `window`, so production builds can ship the
+window API without exposing the inspector.
+
+### Notifications (`zero-native.notification.*`)
+
+| Command | Payload | Returns |
+|---|---|---|
+| `show` | `{ title, body?, iconPath?, silent?, tag? }` | the notification id |
+| `close` | `{ id }` | `true` |
+
+Gated by the `notifications` permission. A click or action button raises a
+`notification:action` event (delivered as a DOM `CustomEvent`; subscribe with
+`window.zero.on('notification:action', d => ...)`).
+
+### Menus (`zero-native.menu.*`)
+
+| Command | Payload |
+|---|---|
+| `setApplicationMenu` | `{ items: MenuItem[] }` |
+| `showContextMenu` | `{ id?, label?, x, y, items: MenuItem[] }` |
+
+A `MenuItem` is `{ id?, label?, type?, role?, accelerator?, enabled?, checked?,
+submenu? }` where `type` is one of `normal` / `separator` / `checkbox` /
+`radio` / `submenu`. Gated by the `menu` permission. Clicks raise a
+`menu:action` event carrying the clicked item's `id`.
 
 Window commands are gated by the `JsWindowApi` flag (which is shorthand for
 "allow `window.zero.window.*` from any allowed origin with the `window`

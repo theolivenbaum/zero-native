@@ -226,6 +226,32 @@ internal static partial class Gtk
         else Gtk3WindowPresent(window);
     }
 
+    /// <summary>Shows a (previously hidden) widget/window.</summary>
+    public static void WidgetShow(IntPtr widget)
+    {
+        if (s_abi == GtkAbi.Four) Gtk4WidgetSetVisible(widget, true);
+        else Gtk3WidgetShow(widget);
+    }
+
+    /// <summary>Hides a widget/window without destroying it.</summary>
+    public static void WidgetHide(IntPtr widget)
+    {
+        if (s_abi == GtkAbi.Four) Gtk4WidgetSetVisible(widget, false);
+        else Gtk3WidgetHide(widget);
+    }
+
+    /// <summary>
+    /// Requests the window manager keep the window above others (GTK3 only).
+    /// GTK4 removed this hint — placement/stacking is owned by the compositor.
+    /// </summary>
+    public static void WindowSetKeepAbove(IntPtr window, bool keepAbove)
+    {
+        if (s_abi == GtkAbi.Four)
+            throw new Platform.UnsupportedServiceException(
+                "Always-on-top is not available on GTK4; the window manager owns stacking order.");
+        Gtk3WindowSetKeepAbove(window, keepAbove);
+    }
+
     /// <summary>
     /// Destroys the window. On GTK4 the symbol is <c>gtk_window_destroy</c>
     /// (the GTK3 <c>gtk_widget_destroy</c> entry point is gone).
@@ -321,6 +347,15 @@ internal static partial class Gtk
     [LibraryImport(Gtk3, EntryPoint = "gtk_window_resize")]
     private static partial void Gtk3WindowResize(IntPtr window, int width, int height);
 
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_show")]
+    private static partial void Gtk3WidgetShow(IntPtr widget);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_hide")]
+    private static partial void Gtk3WidgetHide(IntPtr widget);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_window_set_keep_above")]
+    private static partial void Gtk3WindowSetKeepAbove(IntPtr window, [MarshalAs(UnmanagedType.U1)] bool keepAbove);
+
     // GTK4 window symbols.
     [LibraryImport(Gtk4, EntryPoint = "gtk_window_new")]
     private static partial IntPtr Gtk4WindowNew();
@@ -351,6 +386,9 @@ internal static partial class Gtk
 
     [LibraryImport(Gtk4, EntryPoint = "gtk_widget_get_scale_factor")]
     private static partial int Gtk4WidgetGetScaleFactor(IntPtr widget);
+
+    [LibraryImport(Gtk4, EntryPoint = "gtk_widget_set_visible")]
+    private static partial void Gtk4WidgetSetVisible(IntPtr widget, [MarshalAs(UnmanagedType.U1)] bool visible);
 
     /// <summary>
     /// GTK4 read for <c>GtkWindow:is-active</c>. Used by the notify::is-active
@@ -734,6 +772,44 @@ internal static partial class WebKit
         }
     }
 
+    public static void Reload(IntPtr webview)
+    {
+        switch (s_abi)
+        {
+            case WebKitAbi.Six: WebView_Reload60(webview); break;
+            case WebKitAbi.FourOne: WebView_Reload41(webview); break;
+            default: WebView_Reload40(webview); break;
+        }
+    }
+
+    /// <summary>Returns the <c>WebKitWebInspector</c> for the view (creating it on first call).</summary>
+    public static IntPtr GetInspector(IntPtr webview) => s_abi switch
+    {
+        WebKitAbi.Six => WebView_GetInspector60(webview),
+        WebKitAbi.FourOne => WebView_GetInspector41(webview),
+        _ => WebView_GetInspector40(webview),
+    };
+
+    public static void InspectorShow(IntPtr inspector)
+    {
+        switch (s_abi)
+        {
+            case WebKitAbi.Six: Inspector_Show60(inspector); break;
+            case WebKitAbi.FourOne: Inspector_Show41(inspector); break;
+            default: Inspector_Show40(inspector); break;
+        }
+    }
+
+    public static void InspectorClose(IntPtr inspector)
+    {
+        switch (s_abi)
+        {
+            case WebKitAbi.Six: Inspector_Close60(inspector); break;
+            case WebKitAbi.FourOne: Inspector_Close41(inspector); break;
+            default: Inspector_Close40(inspector); break;
+        }
+    }
+
     public static IntPtr GetUserContentManager(IntPtr webview) => s_abi switch
     {
         WebKitAbi.Six => WebView_UCM60(webview),
@@ -875,6 +951,42 @@ internal static partial class WebKit
 
     [LibraryImport(WebKit40, EntryPoint = "webkit_web_view_load_uri", StringMarshalling = StringMarshalling.Utf8)]
     private static partial void WebView_LoadUri40(IntPtr webview, string uri);
+
+    [LibraryImport(WebKit60, EntryPoint = "webkit_web_view_reload")]
+    private static partial void WebView_Reload60(IntPtr webview);
+
+    [LibraryImport(WebKit41, EntryPoint = "webkit_web_view_reload")]
+    private static partial void WebView_Reload41(IntPtr webview);
+
+    [LibraryImport(WebKit40, EntryPoint = "webkit_web_view_reload")]
+    private static partial void WebView_Reload40(IntPtr webview);
+
+    [LibraryImport(WebKit60, EntryPoint = "webkit_web_view_get_inspector")]
+    private static partial IntPtr WebView_GetInspector60(IntPtr webview);
+
+    [LibraryImport(WebKit41, EntryPoint = "webkit_web_view_get_inspector")]
+    private static partial IntPtr WebView_GetInspector41(IntPtr webview);
+
+    [LibraryImport(WebKit40, EntryPoint = "webkit_web_view_get_inspector")]
+    private static partial IntPtr WebView_GetInspector40(IntPtr webview);
+
+    [LibraryImport(WebKit60, EntryPoint = "webkit_web_inspector_show")]
+    private static partial void Inspector_Show60(IntPtr inspector);
+
+    [LibraryImport(WebKit41, EntryPoint = "webkit_web_inspector_show")]
+    private static partial void Inspector_Show41(IntPtr inspector);
+
+    [LibraryImport(WebKit40, EntryPoint = "webkit_web_inspector_show")]
+    private static partial void Inspector_Show40(IntPtr inspector);
+
+    [LibraryImport(WebKit60, EntryPoint = "webkit_web_inspector_close")]
+    private static partial void Inspector_Close60(IntPtr inspector);
+
+    [LibraryImport(WebKit41, EntryPoint = "webkit_web_inspector_close")]
+    private static partial void Inspector_Close41(IntPtr inspector);
+
+    [LibraryImport(WebKit40, EntryPoint = "webkit_web_inspector_close")]
+    private static partial void Inspector_Close40(IntPtr inspector);
 
     [LibraryImport(WebKit60, EntryPoint = "webkit_web_view_evaluate_javascript", StringMarshalling = StringMarshalling.Utf8)]
     private static partial void WebView_RunJs60(IntPtr webview, string js, IntPtr lengthOrNeg1, IntPtr worldName, IntPtr sourceUri);

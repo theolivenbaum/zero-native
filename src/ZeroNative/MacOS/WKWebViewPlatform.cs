@@ -335,6 +335,74 @@ internal sealed class WKWebViewPlatform : IPlatform, IPlatformServices
         ObjC.MsgSend_CGRect_Bool(entry.NsWindow, ObjC.Sel("setFrame:display:"), rect, true);
     }
 
+    private WindowEntry ResolveWindow(ulong windowId)
+        => _windows.TryGetValue(windowId, out var entry)
+            ? entry
+            : throw new WindowNotFoundException();
+
+    void IPlatformServices.ShowWindow(ulong windowId)
+        => ObjC.MsgSend(ResolveWindow(windowId).NsWindow, ObjC.Sel("orderFront:"), IntPtr.Zero);
+
+    void IPlatformServices.HideWindow(ulong windowId)
+        => ObjC.MsgSend(ResolveWindow(windowId).NsWindow, ObjC.Sel("orderOut:"), IntPtr.Zero);
+
+    void IPlatformServices.SetWindowTitle(ulong windowId, string title)
+    {
+        var entry = ResolveWindow(windowId);
+        ObjC.MsgSend(entry.NsWindow, ObjC.Sel("setTitle:"), ObjC.NSString(title));
+        entry.Title = title;
+    }
+
+    void IPlatformServices.SetWindowResizable(ulong windowId, bool resizable)
+    {
+        var entry = ResolveWindow(windowId);
+        var mask = (nuint)ObjC.MsgSendNInt(entry.NsWindow, ObjC.Sel("styleMask"));
+        if (resizable) mask |= AppKit.NSWindowStyleMaskResizable;
+        else mask &= ~AppKit.NSWindowStyleMaskResizable;
+        ObjC.MsgSend(entry.NsWindow, ObjC.Sel("setStyleMask:"), mask);
+    }
+
+    void IPlatformServices.SetWindowAlwaysOnTop(ulong windowId, bool alwaysOnTop)
+    {
+        var entry = ResolveWindow(windowId);
+        // NSFloatingWindowLevel = 3, NSNormalWindowLevel = 0.
+        var level = (nint)(alwaysOnTop ? 3 : 0);
+        ObjC.MsgSend(entry.NsWindow, ObjC.Sel("setLevel:"), (IntPtr)level);
+    }
+
+    void IPlatformServices.ReloadWindow(ulong windowId)
+        => ObjC.MsgSend(ResolveWindow(windowId).WebView, ObjC.Sel("reload"));
+
+    void IPlatformServices.NavigateWindow(ulong windowId, string url)
+        => LoadRemoteUrl(ResolveWindow(windowId).WebView, url);
+
+    void IPlatformServices.ExecuteJavaScript(ulong windowId, string script)
+    {
+        var entry = ResolveWindow(windowId);
+        ObjC.MsgSend(entry.WebView, ObjC.Sel("evaluateJavaScript:completionHandler:"), ObjC.NSString(script), IntPtr.Zero);
+    }
+
+    void IPlatformServices.OpenDevTools(ulong windowId)
+    {
+        var entry = ResolveWindow(windowId);
+        // macOS 13.3+ : -[WKWebView setInspectable:]. The Web Inspector itself is
+        // opened from Safari's Develop menu (or right-click → Inspect Element) once
+        // the view is marked inspectable — WebKit exposes no API to pop it open.
+        if (!ObjC.MsgSendBool(entry.WebView, ObjC.Sel("respondsToSelector:"), ObjC.Sel("setInspectable:")))
+            throw new UnsupportedServiceException(
+                "WKWebView developer tools require macOS 13.3+ (-setInspectable:).");
+        ObjC.MsgSend(entry.WebView, ObjC.Sel("setInspectable:"), (IntPtr)1);
+    }
+
+    void IPlatformServices.CloseDevTools(ulong windowId)
+    {
+        var entry = ResolveWindow(windowId);
+        if (ObjC.MsgSendBool(entry.WebView, ObjC.Sel("respondsToSelector:"), ObjC.Sel("setInspectable:")))
+            ObjC.MsgSend(entry.WebView, ObjC.Sel("setInspectable:"), IntPtr.Zero);
+        // The Web Inspector window is owned by Safari and cannot be closed via WebKit;
+        // marking the view non-inspectable is the closest supported operation.
+    }
+
     void IPlatformServices.EmitWindowEvent(ulong windowId, string eventName, string detailJson)
     {
         if (!_windows.TryGetValue(windowId, out var entry)) return;

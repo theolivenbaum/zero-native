@@ -453,6 +453,68 @@ internal sealed class WebKitGtkPlatform : IPlatform, IPlatformServices
         Gtk.WindowMove(hwnd, (int)frame.X, (int)frame.Y);
     }
 
+    private IntPtr ResolveWindow(ulong windowId)
+    {
+        var hwnd = _windows.TryGetValue(windowId, out var w) ? w
+                 : windowId == _primaryWindowId ? _window
+                 : IntPtr.Zero;
+        if (hwnd == IntPtr.Zero) throw new WindowNotFoundException();
+        return hwnd;
+    }
+
+    void IPlatformServices.ShowWindow(ulong windowId)
+        => Gtk.WidgetShow(ResolveWindow(windowId));
+
+    void IPlatformServices.HideWindow(ulong windowId)
+        => Gtk.WidgetHide(ResolveWindow(windowId));
+
+    void IPlatformServices.SetWindowTitle(ulong windowId, string title)
+        => Gtk.WindowSetTitle(ResolveWindow(windowId), title);
+
+    void IPlatformServices.SetWindowResizable(ulong windowId, bool resizable)
+        => Gtk.WindowSetResizable(ResolveWindow(windowId), resizable);
+
+    void IPlatformServices.SetWindowAlwaysOnTop(ulong windowId, bool alwaysOnTop)
+        => Gtk.WindowSetKeepAbove(ResolveWindow(windowId), alwaysOnTop);
+
+    void IPlatformServices.ReloadWindow(ulong windowId)
+    {
+        _ = ResolveWindow(windowId);
+        if (_webView != IntPtr.Zero) WebKit.Reload(_webView);
+    }
+
+    void IPlatformServices.NavigateWindow(ulong windowId, string url)
+    {
+        _ = ResolveWindow(windowId);
+        if (_webView != IntPtr.Zero) WebKit.LoadUri(_webView, url);
+    }
+
+    void IPlatformServices.ExecuteJavaScript(ulong windowId, string script)
+    {
+        _ = ResolveWindow(windowId);
+        if (_webView != IntPtr.Zero) WebKit.RunJavaScript(_webView, script);
+    }
+
+    void IPlatformServices.OpenDevTools(ulong windowId)
+    {
+        _ = ResolveWindow(windowId);
+        if (_webView == IntPtr.Zero) return;
+        var inspector = WebKit.GetInspector(_webView);
+        if (inspector == IntPtr.Zero)
+            throw new UnsupportedServiceException("WebKit web inspector is unavailable for this view.");
+        WebKit.InspectorShow(inspector);
+    }
+
+    void IPlatformServices.CloseDevTools(ulong windowId)
+    {
+        _ = ResolveWindow(windowId);
+        if (_webView == IntPtr.Zero) return;
+        var inspector = WebKit.GetInspector(_webView);
+        if (inspector == IntPtr.Zero)
+            throw new UnsupportedServiceException("WebKit web inspector is unavailable for this view.");
+        WebKit.InspectorClose(inspector);
+    }
+
     void IPlatformServices.EmitWindowEvent(ulong windowId, string eventName, string detailJson)
     {
         if (_webView == IntPtr.Zero) return;

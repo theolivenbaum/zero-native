@@ -262,6 +262,61 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
         Win32.SetWindowFrame(hwnd, (int)frame.X, (int)frame.Y, (int)frame.Width, (int)frame.Height);
     }
 
+    private IntPtr ResolveHwnd(ulong windowId)
+        => _windowsById.TryGetValue(windowId, out var hwnd)
+            ? hwnd
+            : throw new WindowNotFoundException();
+
+    void IPlatformServices.ShowWindow(ulong windowId)
+        => Win32.ShowWindowVisible(ResolveHwnd(windowId));
+
+    void IPlatformServices.HideWindow(ulong windowId)
+        => Win32.HideWindowVisible(ResolveHwnd(windowId));
+
+    void IPlatformServices.SetWindowTitle(ulong windowId, string title)
+    {
+        var hwnd = ResolveHwnd(windowId);
+        Win32.SetTitle(hwnd, title);
+        _windowTitles[windowId] = title;
+    }
+
+    void IPlatformServices.SetWindowResizable(ulong windowId, bool resizable)
+        => Win32.SetResizable(ResolveHwnd(windowId), resizable);
+
+    void IPlatformServices.SetWindowAlwaysOnTop(ulong windowId, bool alwaysOnTop)
+        => Win32.SetAlwaysOnTop(ResolveHwnd(windowId), alwaysOnTop);
+
+    void IPlatformServices.ReloadWindow(ulong windowId)
+    {
+        _ = ResolveHwnd(windowId);
+        _webView?.Reload();
+    }
+
+    void IPlatformServices.NavigateWindow(ulong windowId, string url)
+    {
+        _ = ResolveHwnd(windowId);
+        _webView?.Navigate(url);
+    }
+
+    void IPlatformServices.ExecuteJavaScript(ulong windowId, string script)
+    {
+        _ = ResolveHwnd(windowId);
+        _webView?.ExecuteScriptAsync(script);
+    }
+
+    void IPlatformServices.OpenDevTools(ulong windowId)
+    {
+        _ = ResolveHwnd(windowId);
+        _webView?.OpenDevToolsWindow();
+    }
+
+    void IPlatformServices.CloseDevTools(ulong windowId)
+    {
+        _ = ResolveHwnd(windowId);
+        throw new UnsupportedServiceException(
+            "WebView2 has no API to programmatically close the DevTools window; close it from the DevTools UI.");
+    }
+
     OpenDialogResult IPlatformServices.ShowOpenDialog(OpenDialogOptions options) => Win32ShellDialogs.ShowOpen(_hwnd, options);
     string? IPlatformServices.ShowSaveDialog(SaveDialogOptions options) => Win32ShellDialogs.ShowSave(_hwnd, options);
     MessageDialogResult IPlatformServices.ShowMessageDialog(MessageDialogOptions options) => Win32Dialogs.ShowMessage(_hwnd, options);

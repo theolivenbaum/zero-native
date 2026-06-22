@@ -113,6 +113,22 @@ internal static partial class Win32
 
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_FRAMECHANGED = 0x0020;
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
+
+    private const int GWL_STYLE = -16;
+    private const int WS_THICKFRAME = 0x00040000;
+    private const int WS_MAXIMIZEBOX = 0x00010000;
+    private const int SW_SHOW = 5;
+
+    [DllImport(User32, SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtrW(IntPtr hWnd, int nIndex);
+
+    [DllImport(User32, SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
     [DllImport(User32)]
     private static extern int SetForegroundWindow(IntPtr hWnd);
@@ -299,5 +315,27 @@ internal static partial class Win32
         => SetWindowPos(hwnd, IntPtr.Zero, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 
     public static void SetTitle(IntPtr hwnd, string title) => SetWindowTextW(hwnd, title);
+
+    public static void ShowWindowVisible(IntPtr hwnd) => ShowWindow(hwnd, SW_SHOW);
+
+    public static void HideWindowVisible(IntPtr hwnd) => ShowWindow(hwnd, SW_HIDE);
+
+    public static void SetAlwaysOnTop(IntPtr hwnd, bool alwaysOnTop)
+        => SetWindowPos(
+            hwnd,
+            alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,
+            0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+    public static void SetResizable(IntPtr hwnd, bool resizable)
+    {
+        var style = GetWindowLongPtrW(hwnd, GWL_STYLE).ToInt64();
+        if (resizable) style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+        else style &= ~((long)(WS_THICKFRAME | WS_MAXIMIZEBOX));
+        SetWindowLongPtrW(hwnd, GWL_STYLE, new IntPtr(style));
+        // Force the frame to recompute so the change takes effect immediately.
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
 }
 #endif

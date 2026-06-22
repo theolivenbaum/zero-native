@@ -229,7 +229,12 @@ internal static partial class Win32
     private static IntPtr _wndProcPtr;
     private static bool _classRegistered;
     private static readonly string ClassName = "ZeroNativeWindow";
-    private static readonly Func<IntPtr, uint, IntPtr, IntPtr, IntPtr> _wndProcDelegate = WndProc;
+    // Marshal.GetFunctionPointerForDelegate rejects generic delegate types
+    // (Func<>), so the WndProc callback uses a dedicated non-generic delegate
+    // with the Win32 (stdcall) calling convention.
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    private static readonly WndProcDelegate _wndProcDelegate = WndProc;
     private static IntPtr _primaryHwnd;
     private static int _openWindows;
     private static bool _dpiInitialized;

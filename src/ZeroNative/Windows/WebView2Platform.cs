@@ -1,7 +1,9 @@
 #if ZERO_NATIVE_HAS_WEBVIEW2
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
 using ZeroNative.Assets;
@@ -52,6 +54,33 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
 
     public void Run(Action<PlatformEvent> handler)
     {
+        // WebView2 is single-threaded-apartment: CoreWebView2Environment.CreateAsync
+        // throws RPC_E_CHANGED_MODE ("Cannot change thread mode after it is set")
+        // unless the calling thread is STA. A top-level-statement Main runs MTA by
+        // default, so hop to a dedicated STA thread when we are not already on one.
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+        {
+            RunCore(handler);
+            return;
+        }
+
+        ExceptionDispatchInfo? failure = null;
+        var staThread = new Thread(() =>
+        {
+            try { RunCore(handler); }
+            catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); }
+        })
+        {
+            Name = "ZeroNative WebView2 UI",
+        };
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+        staThread.Join();
+        failure?.Throw();
+    }
+
+    private void RunCore(Action<PlatformEvent> handler)
+    {
         _handler = handler;
 
         var window = AppInfo.ResolvedStartupWindow(0);
@@ -79,6 +108,20 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
             OnMenuCommand: OnMenuCommand,
             OnNotificationMessage: OnNotificationMessage));
 
+        // Keep awaited WebView2 continuations on this STA thread (see
+        // MessageLoopSynchronizationContext); resuming on the thread pool would
+        // touch STA COM objects off-thread and throw RPC_E_WRONG_THREAD.
+        var syncContext = new MessageLoopSynchronizationContext(_hwnd);
+        SynchronizationContext.SetSynchronizationContext(syncContext);
+
+        // Create the WebView before AppStart: handling AppStart loads the startup
+        // window's source via LoadWindowWebView, which no-ops while _webView is
+        // null. Pump the loop while awaiting because WebView2 delivers creation
+        // completions through this thread's message pump.
+        var init = InitializeWebView2Async(_hwnd);
+        Win32.PumpUntilCompleted(init, syncContext.Drain);
+        init.GetAwaiter().GetResult();
+
         handler(new PlatformEvent.AppStart());
         handler(new PlatformEvent.SurfaceResized(Surface with { ScaleFactor = _scaleFactor }));
         handler(new PlatformEvent.WindowFrameChanged(new WindowState
@@ -92,8 +135,7 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
             Focused = true,
         }));
 
-        InitializeWebView2Async(_hwnd).GetAwaiter().GetResult();
-        Win32.RunMessageLoop();
+        Win32.RunMessageLoop(syncContext.Drain);
 
         handler(new PlatformEvent.AppShutdown());
     }
@@ -103,15 +145,18 @@ internal sealed class WebView2Platform : IPlatform, IPlatformServices
         var dataFolder = Path.Combine(Path.GetTempPath(), "ZeroNative", AppInfo.BundleId);
         Directory.CreateDirectory(dataFolder);
 
-        _environment = await CoreWebView2Environment.CreateAsync(null, dataFolder).ConfigureAwait(false);
-        _controller = await _environment.CreateCoreWebView2ControllerAsync(hwnd).ConfigureAwait(false);
+        // No ConfigureAwait(false): the installed MessageLoopSynchronizationContext
+        // resumes each await on this STA thread so the WebView2 COM objects are
+        // created and used on the thread that owns the host window.
+        _environment = await CoreWebView2Environment.CreateAsync(null, dataFolder);
+        _controller = await _environment.CreateCoreWebView2ControllerAsync(hwnd);
         _webView = _controller.CoreWebView2;
         var (w, h) = Win32.GetClientSize(hwnd);
         _controller.Bounds = new System.Drawing.Rectangle(0, 0, w, h);
 
         // Inject the bridge shim before any document loads.
         await _webView.AddScriptToExecuteOnDocumentCreatedAsync(
-            BridgeJavascript.Build(BridgeJavascript.Channel.ChromeWebView)).ConfigureAwait(false);
+            BridgeJavascript.Build(BridgeJavascript.Channel.ChromeWebView));
 
         _webView.WebMessageReceived += (_, e) =>
         {

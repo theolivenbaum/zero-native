@@ -677,6 +677,101 @@ internal static partial class Gtk
 
     [LibraryImport(Gtk4, EntryPoint = "gtk_alert_dialog_choose_finish")]
     public static partial int Gtk4AlertDialogChooseFinish(IntPtr dialog, IntPtr result, IntPtr error);
+
+    // ---- Native menus (GTK3 only) ----
+    //
+    // Application menus and context menus are built from GtkMenuBar / GtkMenu +
+    // GtkMenuItem / GtkCheckMenuItem. GTK4 dropped the widget-based menu API in
+    // favour of GMenu models + GtkPopoverMenu, which is a substantially different
+    // shape — LinuxMenus throws UnsupportedServiceException on GTK4 rather than
+    // half-binding it (this host builds against GTK3 by default, see CLAUDE.md).
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_bar_new")]
+    public static partial IntPtr Gtk3MenuBarNew();
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_new")]
+    public static partial IntPtr Gtk3MenuNew();
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_item_new_with_label", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial IntPtr Gtk3MenuItemNewWithLabel(string label);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_check_menu_item_new_with_label", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial IntPtr Gtk3CheckMenuItemNewWithLabel(string label);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_check_menu_item_set_active")]
+    public static partial void Gtk3CheckMenuItemSetActive(IntPtr item, [MarshalAs(UnmanagedType.U1)] bool active);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_check_menu_item_set_draw_as_radio")]
+    public static partial void Gtk3CheckMenuItemSetDrawAsRadio(IntPtr item, [MarshalAs(UnmanagedType.U1)] bool drawAsRadio);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_separator_menu_item_new")]
+    public static partial IntPtr Gtk3SeparatorMenuItemNew();
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_shell_append")]
+    public static partial void Gtk3MenuShellAppend(IntPtr shell, IntPtr child);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_item_set_submenu")]
+    public static partial void Gtk3MenuItemSetSubmenu(IntPtr menuItem, IntPtr submenu);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_set_sensitive")]
+    public static partial void Gtk3WidgetSetSensitive(IntPtr widget, [MarshalAs(UnmanagedType.U1)] bool sensitive);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_show_all")]
+    public static partial void Gtk3WidgetShowAllPublic(IntPtr widget);
+
+    // Pops up a context menu at the pointer location (GTK3 3.22+).
+    [LibraryImport(Gtk3, EntryPoint = "gtk_menu_popup_at_pointer")]
+    public static partial void Gtk3MenuPopupAtPointer(IntPtr menu, IntPtr triggerEvent);
+
+    // ---- Box container (GTK3, used to stack a menu bar above the webview) ----
+    public const int GtkOrientationHorizontal = 0;
+    public const int GtkOrientationVertical = 1;
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_box_new")]
+    public static partial IntPtr Gtk3BoxNew(int orientation, int spacing);
+
+    // expand/fill = FALSE/FALSE packs the menu bar at its natural height.
+    [LibraryImport(Gtk3, EntryPoint = "gtk_box_pack_start")]
+    public static partial void Gtk3BoxPackStart(IntPtr box, IntPtr child, [MarshalAs(UnmanagedType.U1)] bool expand, [MarshalAs(UnmanagedType.U1)] bool fill, uint padding);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_container_remove")]
+    public static partial void Gtk3ContainerRemove(IntPtr container, IntPtr child);
+
+    // g_object_ref / unref let us re-parent the webview into the box without it
+    // being destroyed by the intermediate container_remove.
+    [LibraryImport(GObject, EntryPoint = "g_object_ref")]
+    public static partial IntPtr GObjectRef(IntPtr obj);
+
+    // ---- Window chrome flags (GTK3) ----
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_window_set_decorated")]
+    public static partial void Gtk3WindowSetDecorated(IntPtr window, [MarshalAs(UnmanagedType.U1)] bool decorated);
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_widget_set_size_request")]
+    public static partial void Gtk3WidgetSetSizeRequest(IntPtr widget, int width, int height);
+
+    // Geometry hints let us constrain min/max size at the WM level (GTK3).
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GdkGeometry
+    {
+        public int MinWidth;
+        public int MinHeight;
+        public int MaxWidth;
+        public int MaxHeight;
+        public int BaseWidth;
+        public int BaseHeight;
+        public int WidthInc;
+        public int HeightInc;
+        public double MinAspect;
+        public double MaxAspect;
+        public int WinGravity;
+    }
+
+    public const int GdkHintMinSize = 1 << 1;
+    public const int GdkHintMaxSize = 1 << 2;
+
+    [LibraryImport(Gtk3, EntryPoint = "gtk_window_set_geometry_hints")]
+    public static partial void Gtk3WindowSetGeometryHints(IntPtr window, IntPtr geometryWidget, ref GdkGeometry geometry, int geomMask);
 }
 
 [SupportedOSPlatform("linux")]

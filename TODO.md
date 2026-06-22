@@ -123,33 +123,50 @@ zero-native user expects out of the box; **P1** = important for real apps;
 ### Backend wiring (native impls of the Core contracts above)
 
 The Core contracts, NullPlatform, bridge commands, permissions, and tests
-for the P0/P0-P1 items have landed. **Window control + DevTools + executeJs /
-navigate / reload are now wired into all four backends** (build-verified on
-both TFMs; runtime behavior still needs an on-OS smoke test). What remains is
-the native implementation of **notifications**, **native menus**, and the
-**window chrome flags** (frameless / transparent / always-on-top at creation).
+for the P0/P0-P1 items have landed, and the native backends are now wired:
+**window control + DevTools + executeJs/navigate/reload, notifications,
+application/context menus, and window chrome flags at creation** are
+implemented for Windows, macOS, and Linux (build-verified on both TFMs;
+runtime behavior still needs an on-OS smoke test). Per-backend follow-ups
+(notification action buttons, GTK4 menus, custom transparent titlebars) are
+listed inline below. CEF keeps the cross-platform window control; native
+menus/notifications fall through to `UnsupportedServiceException`.
 
 - [x] **Windows (WebView2/Win32):** window control via `ShowWindow`/
       `SetWindowPos`/`SetWindowTextW`/`WS_THICKFRAME` toggle; `ExecuteJavaScript`
       via `ExecuteScriptAsync`; reload/navigate; DevTools via
       `OpenDevToolsWindow` (`CloseDevTools` unsupported by WebView2).
-- [ ] Windows: notifications via toast (`Windows.UI.Notifications`); menus via
-      `CreateMenu`/`TrackPopupMenu`; chrome flags via window styles + DWM.
+- [x] Windows: notifications via the Shell tray balloon (`Shell_NotifyIconW` +
+      `NIF_INFO` — no WinRT/AppUserModelID dependency); menus via
+      `CreateMenu`/`AppendMenuW`/`TrackPopupMenu` with `WM_COMMAND` routed to
+      `MenuAction`; chrome flags via `WS_POPUP`/`WS_EX_NOACTIVATE`/
+      `HWND_TOPMOST` + `WM_GETMINMAXINFO` for min/max. Follow-ups:
+      action-button notifications (Shell balloons can't carry buttons) and a
+      true custom transparent titlebar (`WM_NCCALCSIZE`).
 - [x] **macOS (WKWebView):** window control via `NSWindow` setters
       (`orderFront:`/`setTitle:`/`setStyleMask:`/`setLevel:`);
       `ExecuteJavaScript` via `evaluateJavaScript:`; reload/navigate; DevTools
       via `setInspectable:`.
-- [ ] macOS: **application menu via `NSMenu` (must-have on macOS)**;
+- [x] macOS: **application menu via `NSMenu`** (`setMainMenu:`, synthesized app
+      submenu, standard roles → first-responder selectors, accelerators) +
+      context menu (`popUpMenuPositioningItem:atLocation:inView:`);
       notifications via `UNUserNotificationCenter`; chrome flags via
-      `NSWindowStyleMask` / `NSVisualEffectView`.
+      `NSWindowStyleMask` (frameless / fullSizeContentView / nonactivating panel
+      / floating level / content min-max). Follow-up: notification
+      action-button activation (unreliable from a non-bundled process).
 - [x] **Linux (WebKitGTK):** window control via `gtk_window_*` /
       `gtk_widget_show`-`hide`; `ExecuteJavaScript` via the existing
       evaluate-JS path; reload/navigate; DevTools via
       `webkit_web_inspector_show`/`close`. `setAlwaysOnTop` uses
       `gtk_window_set_keep_above` on GTK3 (unsupported on GTK4 — WM-owned).
-- [ ] Linux: notifications via D-Bus (`org.freedesktop.Notifications`); menus
-      via `GtkMenuBar`/`gtk_menu_popup_at_pointer`; chrome flags via
-      `gtk_window_set_decorated`/`set_keep_above`.
+- [x] Linux: notifications via D-Bus `org.freedesktop.Notifications` (through
+      `gdbus`, no libnotify dependency); GTK3 menus via `GtkMenuBar`
+      (webview re-parented into a `GtkBox` when a menu is set) +
+      `gtk_menu_popup_at_pointer`; chrome flags via
+      `gtk_window_set_decorated`/`set_keep_above`/geometry hints. Follow-ups:
+      GTK4 menus (`GMenu`/`GtkPopoverMenu`), notification action signals
+      (needs a `gdbus monitor` child), and `TransparentTitlebar`/`NoActivate`
+      (GtkHeaderBar + layer-shell).
 - [x] **CEF (CefGlue):** window control + `ExecuteJavaScript` via
       `CefFrame.ExecuteJavaScript`; reload/navigate via `CefBrowser`; DevTools
       via `ShowDevTools`/`CloseDevTools`; show/hide/title/resizable/always-on-top

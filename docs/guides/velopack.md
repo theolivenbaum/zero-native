@@ -110,6 +110,14 @@ GitHub Releases, S3, or any plain static host works.
 
 ## 4. Pack per-OS releases
 
+> **Zero-config option.** The `ZeroNative` (and `ZeroNative.Cef`) NuGet packages
+> ship MSBuild targets that can drive `vpk` for you automatically on
+> `dotnet publish`. Opt in once and every per-RID publish emits the default
+> redistributable for that OS — Setup.exe on Windows, a `.app` bundle on macOS,
+> an AppImage on Linux — with no extra commands. See
+> [Automatic packaging](#automatic-packaging-on-dotnet-publish) below. The rest
+> of this section documents the manual `vpk pack` invocations the targets wrap.
+
 Velopack reads from the framework-dependent publish output and adds a thin
 native launcher.
 
@@ -172,6 +180,51 @@ vpk [linux] pack \
 
 Velopack emits an `AppImage`. Pass `--linuxOutput deb` or `rpm` to produce
 distro packages instead.
+
+## Automatic packaging on `dotnet publish`
+
+Rather than calling `vpk pack` by hand, opt into the bundled MSBuild targets.
+Add the switch (and a stable id) to your app `.csproj`:
+
+```xml
+<PropertyGroup>
+  <ZeroNativeAutoPack>true</ZeroNativeAutoPack>
+  <ZeroNativePackId>dev.example.hello</ZeroNativePackId>
+  <ZeroNativePackVersion>1.0.0</ZeroNativePackVersion>   <!-- optional: defaults to $(Version) -->
+  <ZeroNativePackIcon>assets/icon.ico</ZeroNativePackIcon> <!-- optional, per-OS icon -->
+</PropertyGroup>
+```
+
+Then publish per RID — packaging happens automatically after publish:
+
+```bash
+dotnet publish -c Release -r win-x64    --self-contained   # => Releases/Setup.exe
+dotnet publish -c Release -r osx-arm64  --self-contained   # => Releases/*.app + installer
+dotnet publish -c Release -r linux-x64  --self-contained   # => Releases/*.AppImage
+```
+
+The target picks the output format from the RID family (`win-*` / `osx-*` /
+`linux-*`), assembles the macOS `.app` from the publish output before handing it
+to Velopack, and writes everything to a `Releases/` folder beside the publish
+directory (override with `ZeroNativePackOutput`).
+
+| Property | Default | Purpose |
+|---|---|---|
+| `ZeroNativeAutoPack` | `false` | Master switch — set `true` to enable. |
+| `ZeroNativePackId` | `ZeroNativeBundleId` → `AssemblyName` | Velopack package id. |
+| `ZeroNativePackName` | `ZeroNativeBundleName` → `AssemblyName` | macOS `.app` / display name. |
+| `ZeroNativePackVersion` | `$(Version)` → `1.0.0` | Release version (clean SemVer). |
+| `ZeroNativePackIcon` | _(none)_ | Icon passed to `vpk --icon`. |
+| `ZeroNativePackChannel` | _(none)_ | Velopack `--channel`. |
+| `ZeroNativePackOutput` | `../Releases` (beside publish dir) | Output directory. |
+| `ZeroNativeVpkExtraArgs` | _(none)_ | Extra args appended to `vpk pack`. |
+| `ZeroNativeVpkAutoInstall` | `false` | Install the `vpk` tool on demand if missing. |
+
+The targets require the Velopack CLI. If `vpk` isn't on `PATH` the build fails
+with an actionable message; set `ZeroNativeVpkAutoInstall=true` to let the build
+run `dotnet tool install --global vpk` for you. Code signing / notarization
+still flow through `ZeroNativeVpkExtraArgs` (e.g.
+`--signAppIdentity` / `--notaryProfile` on macOS).
 
 ## 5. CI matrix
 

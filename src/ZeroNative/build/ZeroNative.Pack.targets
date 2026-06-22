@@ -1,0 +1,170 @@
+<Project>
+  <!--
+    Automatic Velopack packaging on `dotnet publish`.
+
+    When a consumer publishes against a concrete RID and opts in with
+    ZeroNativeAutoPack=true, this target runs the Velopack CLI (vpk) against the
+    publish output and emits the default redistributable for the target OS:
+
+      win-*    => Setup.exe Windows installer
+      osx-*    => .app bundle (zipped + installer)
+      linux-*  => AppImage
+
+    Enable it once in the consuming project, e.g.:
+
+      PropertyGroup:
+        ZeroNativeAutoPack    = true
+        ZeroNativePackId      = com.example.myapp   (defaults to ZeroNativeBundleId / AssemblyName)
+        ZeroNativePackVersion = 1.2.3               (defaults to $(Version))
+        ZeroNativePackIcon    = assets/icon.ico     (optional, per-OS icon)
+
+    Then publishing per RID (recommended with self-contained output):
+
+      dotnet publish -c Release -r win-x64
+      dotnet publish -c Release -r osx-arm64
+      dotnet publish -c Release -r linux-x64
+
+    each drop a ready-to-ship package under $(ZeroNativePackOutput)
+    (default: a Releases/ folder beside the publish directory).
+
+    Requires the Velopack CLI (the `vpk` global tool), or set
+    ZeroNativeVpkAutoInstall=true to let the build install it on demand.
+  -->
+
+  <PropertyGroup Condition="'$(ZeroNativeAutoPack)' == 'true'">
+    <ZeroNativePackId Condition="'$(ZeroNativePackId)' == ''">$(ZeroNativeBundleId)</ZeroNativePackId>
+    <ZeroNativePackId Condition="'$(ZeroNativePackId)' == ''">$(AssemblyName)</ZeroNativePackId>
+    <ZeroNativePackName Condition="'$(ZeroNativePackName)' == ''">$(ZeroNativeBundleName)</ZeroNativePackName>
+    <ZeroNativePackName Condition="'$(ZeroNativePackName)' == ''">$(AssemblyName)</ZeroNativePackName>
+    <ZeroNativePackVersion Condition="'$(ZeroNativePackVersion)' == ''">$(Version)</ZeroNativePackVersion>
+    <ZeroNativePackVersion Condition="'$(ZeroNativePackVersion)' == ''">1.0.0</ZeroNativePackVersion>
+    <ZeroNativePackMinOS Condition="'$(ZeroNativePackMinOS)' == ''">11.0</ZeroNativePackMinOS>
+    <ZeroNativeVpkAutoInstall Condition="'$(ZeroNativeVpkAutoInstall)' == ''">false</ZeroNativeVpkAutoInstall>
+  </PropertyGroup>
+
+  <!-- Probe for the Velopack CLI; install it on demand when allowed. -->
+  <Target Name="ZeroNativeEnsureVpk" Condition="'$(ZeroNativeAutoPack)' == 'true' and '$(RuntimeIdentifier)' != ''">
+    <Exec Command="vpk --help" ContinueOnError="true"
+          StandardOutputImportance="low" StandardErrorImportance="low"
+          ConsoleToMSBuild="true">
+      <Output TaskParameter="ExitCode" PropertyName="_ZNVpkExit" />
+    </Exec>
+
+    <Message Condition="'$(_ZNVpkExit)' != '0' and '$(ZeroNativeVpkAutoInstall)' == 'true'"
+             Importance="High"
+             Text="ZeroNative: Velopack CLI not found - installing 'vpk' as a global tool..." />
+    <Exec Condition="'$(_ZNVpkExit)' != '0' and '$(ZeroNativeVpkAutoInstall)' == 'true'"
+          Command="dotnet tool install --global vpk" ContinueOnError="true" />
+    <Exec Condition="'$(_ZNVpkExit)' != '0' and '$(ZeroNativeVpkAutoInstall)' == 'true'"
+          Command="vpk --help" ContinueOnError="true"
+          StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ExitCode" PropertyName="_ZNVpkExit" />
+    </Exec>
+
+    <Error Condition="'$(_ZNVpkExit)' != '0'"
+           Text="ZeroNative auto-pack requires the Velopack CLI (vpk). Install it with 'dotnet tool install --global vpk', or set &lt;ZeroNativeVpkAutoInstall&gt;true&lt;/ZeroNativeVpkAutoInstall&gt; to install it automatically. See https://docs.velopack.io." />
+  </Target>
+
+  <Target Name="ZeroNativePack"
+          AfterTargets="Publish"
+          DependsOnTargets="ZeroNativeEnsureVpk"
+          Condition="'$(ZeroNativeAutoPack)' == 'true' and '$(RuntimeIdentifier)' != ''">
+
+    <PropertyGroup>
+      <_ZNPublishDir>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/$(PublishDir)'))</_ZNPublishDir>
+      <_ZNReleaseDir Condition="'$(ZeroNativePackOutput)' != ''">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/$(ZeroNativePackOutput)'))</_ZNReleaseDir>
+      <_ZNReleaseDir Condition="'$(ZeroNativePackOutput)' == ''">$([System.IO.Path]::GetFullPath('$(_ZNPublishDir)/../Releases'))</_ZNReleaseDir>
+
+      <_ZNIsWin>$(RuntimeIdentifier.StartsWith('win'))</_ZNIsWin>
+      <_ZNIsOsx>$(RuntimeIdentifier.StartsWith('osx'))</_ZNIsOsx>
+      <_ZNIsLinux>$(RuntimeIdentifier.StartsWith('linux'))</_ZNIsLinux>
+
+      <_ZNMainExe Condition="'$(_ZNIsWin)' == 'true'">$(AssemblyName).exe</_ZNMainExe>
+      <_ZNMainExe Condition="'$(_ZNIsWin)' != 'true'">$(AssemblyName)</_ZNMainExe>
+
+      <!-- `vpk [osx] pack` / `vpk [linux] pack` selects the target runtime;
+           Windows is the default and takes no runtime selector. -->
+      <_ZNVpkRuntime Condition="'$(_ZNIsOsx)' == 'true'">[osx] </_ZNVpkRuntime>
+      <_ZNVpkRuntime Condition="'$(_ZNIsLinux)' == 'true'">[linux] </_ZNVpkRuntime>
+      <_ZNVpkRuntime Condition="'$(_ZNIsWin)' == 'true'"></_ZNVpkRuntime>
+
+      <_ZNIconArg Condition="'$(ZeroNativePackIcon)' != ''">--icon "$(ZeroNativePackIcon)"</_ZNIconArg>
+      <_ZNChannelArg Condition="'$(ZeroNativePackChannel)' != ''">--channel $(ZeroNativePackChannel)</_ZNChannelArg>
+      <_ZNExtraArgs>$(ZeroNativeVpkExtraArgs)</_ZNExtraArgs>
+
+      <!-- macOS packs the .app bundle root, every other OS packs the publish dir. -->
+      <_ZNMacAppDir>$([System.IO.Path]::GetFullPath('$(_ZNPublishDir)/../$(ZeroNativePackName).app'))</_ZNMacAppDir>
+    </PropertyGroup>
+
+    <Error Condition="'$(_ZNIsWin)' != 'true' and '$(_ZNIsOsx)' != 'true' and '$(_ZNIsLinux)' != 'true'"
+           Text="ZeroNative auto-pack does not know how to package RID '$(RuntimeIdentifier)'. Supported families: win-*, osx-*, linux-*." />
+
+    <MakeDir Directories="$(_ZNReleaseDir)" />
+
+    <!-- ===== macOS: assemble the .app bundle Velopack expects ===== -->
+    <MakeDir Condition="'$(_ZNIsOsx)' == 'true'"
+             Directories="$(_ZNMacAppDir)/Contents/MacOS;$(_ZNMacAppDir)/Contents/Resources" />
+
+    <PropertyGroup Condition="'$(_ZNIsOsx)' == 'true'">
+      <_ZNInfoPlistBody>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"&gt;
+&lt;plist version="1.0"&gt;
+&lt;dict&gt;
+  &lt;key&gt;CFBundleName&lt;/key&gt;
+  &lt;string&gt;$(ZeroNativePackName)&lt;/string&gt;
+  &lt;key&gt;CFBundleDisplayName&lt;/key&gt;
+  &lt;string&gt;$(ZeroNativePackName)&lt;/string&gt;
+  &lt;key&gt;CFBundleIdentifier&lt;/key&gt;
+  &lt;string&gt;$(ZeroNativePackId)&lt;/string&gt;
+  &lt;key&gt;CFBundleVersion&lt;/key&gt;
+  &lt;string&gt;$(ZeroNativePackVersion)&lt;/string&gt;
+  &lt;key&gt;CFBundleShortVersionString&lt;/key&gt;
+  &lt;string&gt;$(ZeroNativePackVersion)&lt;/string&gt;
+  &lt;key&gt;CFBundleExecutable&lt;/key&gt;
+  &lt;string&gt;$(AssemblyName)&lt;/string&gt;
+  &lt;key&gt;CFBundlePackageType&lt;/key&gt;
+  &lt;string&gt;APPL&lt;/string&gt;
+  &lt;key&gt;LSMinimumSystemVersion&lt;/key&gt;
+  &lt;string&gt;$(ZeroNativePackMinOS)&lt;/string&gt;
+  &lt;key&gt;NSHighResolutionCapable&lt;/key&gt;
+  &lt;true/&gt;
+&lt;/dict&gt;
+&lt;/plist&gt;
+</_ZNInfoPlistBody>
+    </PropertyGroup>
+
+    <WriteLinesToFile Condition="'$(_ZNIsOsx)' == 'true'"
+                      File="$(_ZNMacAppDir)/Contents/Info.plist"
+                      Lines="$(_ZNInfoPlistBody)" Overwrite="true" />
+
+    <ItemGroup Condition="'$(_ZNIsOsx)' == 'true'">
+      <_ZNPublishedFiles Include="$(_ZNPublishDir)/**/*" Exclude="$(_ZNMacAppDir)/**/*" />
+    </ItemGroup>
+    <Copy Condition="'$(_ZNIsOsx)' == 'true'"
+          SourceFiles="@(_ZNPublishedFiles)"
+          DestinationFiles="@(_ZNPublishedFiles->'$(_ZNMacAppDir)/Contents/MacOS/%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Copy Condition="'$(_ZNIsOsx)' == 'true' and '$(ZeroNativePackIcon)' != '' and Exists('$(ZeroNativePackIcon)')"
+          SourceFiles="$(ZeroNativePackIcon)"
+          DestinationFiles="$(_ZNMacAppDir)/Contents/Resources/Icon.icns"
+          SkipUnchangedFiles="true" />
+
+    <!-- ===== Run the Velopack CLI ===== -->
+    <Message Importance="High"
+             Text="ZeroNative: packing $(RuntimeIdentifier) -&gt; $(_ZNReleaseDir) (Velopack, id=$(ZeroNativePackId) v$(ZeroNativePackVersion))" />
+
+    <!-- Windows: Setup.exe -->
+    <Exec Condition="'$(_ZNIsWin)' == 'true'"
+          Command="vpk pack --packId &quot;$(ZeroNativePackId)&quot; --packVersion &quot;$(ZeroNativePackVersion)&quot; --packDir &quot;$(_ZNPublishDir)&quot; --mainExe &quot;$(_ZNMainExe)&quot; --outputDir &quot;$(_ZNReleaseDir)&quot; $(_ZNIconArg) $(_ZNChannelArg) $(_ZNExtraArgs)" />
+
+    <!-- macOS: .app bundle (zip + installer) -->
+    <Exec Condition="'$(_ZNIsOsx)' == 'true'"
+          Command="vpk $(_ZNVpkRuntime)pack --packId &quot;$(ZeroNativePackId)&quot; --packVersion &quot;$(ZeroNativePackVersion)&quot; --packDir &quot;$(_ZNMacAppDir)&quot; --mainExe &quot;$(_ZNMainExe)&quot; --outputDir &quot;$(_ZNReleaseDir)&quot; $(_ZNIconArg) $(_ZNChannelArg) $(_ZNExtraArgs)" />
+
+    <!-- Linux: AppImage -->
+    <Exec Condition="'$(_ZNIsLinux)' == 'true'"
+          Command="vpk $(_ZNVpkRuntime)pack --packId &quot;$(ZeroNativePackId)&quot; --packVersion &quot;$(ZeroNativePackVersion)&quot; --packDir &quot;$(_ZNPublishDir)&quot; --mainExe &quot;$(_ZNMainExe)&quot; --outputDir &quot;$(_ZNReleaseDir)&quot; $(_ZNIconArg) $(_ZNChannelArg) $(_ZNExtraArgs)" />
+
+    <Message Importance="High" Text="ZeroNative: release artifacts written to $(_ZNReleaseDir)" />
+  </Target>
+</Project>

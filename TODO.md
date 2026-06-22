@@ -103,11 +103,18 @@ zero-native user expects out of the box; **P1** = important for real apps;
       `--hmr`. `ZeroNative.Tooling.DevServer` already wraps an arbitrary
       dev command + URL; add named presets that fill in the command and
       ready-probe per framework.
-- [ ] **`.dmg` / `.AppImage` / Windows installer outputs.** Deno builds
+- [x] **`.AppImage` / Windows installer / macOS `.app` outputs.** Deno builds
       `.app`/`.dmg` (macOS), `.AppImage`/dir (Linux), and a Windows
-      launcher dir. The C# port ships the macOS `.app` bundle target +
-      Velopack docs; add MSBuild targets (or a small CLI) that emit a
-      `.dmg` (`hdiutil`), an `.AppImage`, and a zipped Windows layout.
+      launcher dir. **Landed:** `build/ZeroNative.Pack.targets` (shipped in both
+      the `ZeroNative` and `ZeroNative.Cef` NuGet packages and auto-imported via
+      `build/<PackageId>.targets`) hooks `dotnet publish`. With
+      `<ZeroNativeAutoPack>true</ZeroNativeAutoPack>`, publishing per RID drives
+      Velopack to emit the default per-OS format automatically — Setup.exe
+      (`win-*`), a `.app` bundle + installer (`osx-*`, assembled from the publish
+      output), and an AppImage (`linux-*`) — into a `Releases/` folder. Falls
+      back to a clear error when `vpk` is missing (or installs it on demand via
+      `ZeroNativeVpkAutoInstall`). A raw `.dmg` via `hdiutil` is still a
+      follow-up; Velopack's macOS installer covers the common case.
 - [ ] **`getNativeWindow` / WebGPU surface handle.** Deno exposes the raw
       rendering surface for WebGPU interop. The port exposes
       `Surface.NativeHandle` for the main window only — extend per-window

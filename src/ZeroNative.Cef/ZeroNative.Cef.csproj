@@ -36,6 +36,16 @@
 
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
+
+    <!-- Auto-imported entry point. -->
+    <None Include="build\ZeroNative.Cef.targets" Pack="true" PackagePath="build\$(PackageId).targets" />
+    <None Include="build\ZeroNative.Cef.targets" Pack="true" PackagePath="buildTransitive\$(PackageId).targets" />
+
+    <!-- Shared packaging helpers, reused verbatim from the ZeroNative package. -->
+    <None Include="..\ZeroNative\build\ZeroNative.AppBundle.targets" Pack="true" PackagePath="build\ZeroNative.AppBundle.targets" />
+    <None Include="..\ZeroNative\build\ZeroNative.AppBundle.targets" Pack="true" PackagePath="buildTransitive\ZeroNative.AppBundle.targets" />
+    <None Include="..\ZeroNative\build\ZeroNative.Pack.targets" Pack="true" PackagePath="build\ZeroNative.Pack.targets" />
+    <None Include="..\ZeroNative\build\ZeroNative.Pack.targets" Pack="true" PackagePath="buildTransitive\ZeroNative.Pack.targets" />
   </ItemGroup>
 
 </Project>

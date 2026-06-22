@@ -61,6 +61,24 @@ public sealed record WindowOptions
     public bool RestoreState { get; init; } = true;
     public WindowRestorePolicy RestorePolicy { get; init; } = WindowRestorePolicy.ClampToVisibleScreen;
 
+    /// <summary>Removes the title bar / window chrome (Deno <c>frameless</c>).</summary>
+    public bool Frameless { get; init; }
+
+    /// <summary>Keeps the window above all others (Deno <c>alwaysOnTop</c>).</summary>
+    public bool AlwaysOnTop { get; init; }
+
+    /// <summary>Blends the title bar into the content (Deno <c>transparentTitlebar</c>).</summary>
+    public bool TransparentTitlebar { get; init; }
+
+    /// <summary>Creates a non-activating panel (Deno <c>noActivate</c>).</summary>
+    public bool NoActivate { get; init; }
+
+    /// <summary>Minimum content size in logical pixels, or null for no minimum.</summary>
+    public SizeF? MinSize { get; init; }
+
+    /// <summary>Maximum content size in logical pixels, or null for no maximum.</summary>
+    public SizeF? MaxSize { get; init; }
+
     public string ResolvedTitle(string appName) => Title.Length > 0 ? Title : appName;
 }
 
@@ -108,6 +126,12 @@ public sealed record WindowCreateOptions
     public bool Resizable { get; init; } = true;
     public bool RestoreState { get; init; } = true;
     public WindowRestorePolicy RestorePolicy { get; init; } = WindowRestorePolicy.ClampToVisibleScreen;
+    public bool Frameless { get; init; }
+    public bool AlwaysOnTop { get; init; }
+    public bool TransparentTitlebar { get; init; }
+    public bool NoActivate { get; init; }
+    public SizeF? MinSize { get; init; }
+    public SizeF? MaxSize { get; init; }
     public WebViewSource? Source { get; init; }
 
     public WindowOptions ToWindowOptions(ulong id, string label) => new()
@@ -119,6 +143,12 @@ public sealed record WindowCreateOptions
         Resizable = Resizable,
         RestoreState = RestoreState,
         RestorePolicy = RestorePolicy,
+        Frameless = Frameless,
+        AlwaysOnTop = AlwaysOnTop,
+        TransparentTitlebar = TransparentTitlebar,
+        NoActivate = NoActivate,
+        MinSize = MinSize,
+        MaxSize = MaxSize,
     };
 }
 
@@ -225,6 +255,67 @@ public sealed record TrayOptions(
     public IReadOnlyList<TrayMenuItem> Items { get; init; } = Items ?? Array.Empty<TrayMenuItem>();
 }
 
+public enum NotificationUrgency
+{
+    Low = 0,
+    Normal = 1,
+    Critical = 2,
+}
+
+/// <summary>A single actionable button on a notification.</summary>
+public sealed record NotificationAction(string Id, string Label);
+
+/// <summary>
+/// Options for a native OS notification, mirroring the Web <c>Notification</c>
+/// API surface that Deno Desktop exposes plus a small action set.
+/// </summary>
+public sealed record NotificationOptions(
+    string Title,
+    string Body = "",
+    string IconPath = "",
+    bool Silent = false,
+    NotificationUrgency Urgency = NotificationUrgency.Normal,
+    string Tag = "",
+    IReadOnlyList<NotificationAction>? Actions = null)
+{
+    public IReadOnlyList<NotificationAction> Actions { get; init; } = Actions ?? Array.Empty<NotificationAction>();
+}
+
+public enum MenuItemType
+{
+    Normal = 0,
+    Separator = 1,
+    Checkbox = 2,
+    Radio = 3,
+    Submenu = 4,
+}
+
+/// <summary>
+/// A node in a native menu tree (application menu or context menu). Mirrors
+/// the Electron/Deno menu template so it can be authored from the WebView
+/// and serialized across the bridge.
+/// </summary>
+public sealed record MenuItemTemplate
+{
+    /// <summary>Stable command id raised on click via <see cref="PlatformEvent.MenuAction"/>.</summary>
+    public string Id { get; init; } = "";
+    public string Label { get; init; } = "";
+    public MenuItemType Type { get; init; } = MenuItemType.Normal;
+    /// <summary>Standard role (e.g. <c>copy</c>, <c>paste</c>, <c>quit</c>, <c>reload</c>) or empty.</summary>
+    public string Role { get; init; } = "";
+    /// <summary>Accelerator string such as <c>"CommandOrControl+S"</c>.</summary>
+    public string Accelerator { get; init; } = "";
+    public bool Enabled { get; init; } = true;
+    public bool Visible { get; init; } = true;
+    public bool Checked { get; init; }
+    public IReadOnlyList<MenuItemTemplate> Submenu { get; init; } = Array.Empty<MenuItemTemplate>();
+}
+
+public sealed record MenuTemplate(IReadOnlyList<MenuItemTemplate>? Items = null)
+{
+    public IReadOnlyList<MenuItemTemplate> Items { get; init; } = Items ?? Array.Empty<MenuItemTemplate>();
+}
+
 public abstract record PlatformEvent
 {
     public abstract string Name { get; }
@@ -237,4 +328,13 @@ public abstract record PlatformEvent
     public sealed record WindowFocused(ulong WindowId) : PlatformEvent { public override string Name => "window_focused"; }
     public sealed record BridgeReceived(BridgeMessage Message) : PlatformEvent { public override string Name => "bridge_message"; }
     public sealed record TrayAction(uint ItemId) : PlatformEvent { public override string Name => "tray_action"; }
+
+    /// <summary>A native application/context menu item was activated.</summary>
+    public sealed record MenuAction(string CommandId) : PlatformEvent { public override string Name => "menu_action"; }
+
+    /// <summary>
+    /// A native notification was clicked or one of its action buttons was
+    /// pressed. <paramref name="ActionId"/> is empty for a body click.
+    /// </summary>
+    public sealed record NotificationActivated(uint NotificationId, string ActionId = "") : PlatformEvent { public override string Name => "notification_action"; }
 }

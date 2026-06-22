@@ -86,6 +86,54 @@ public interface IPlatformServices
     /// </summary>
     void SetWindowFrame(ulong windowId, Primitives.RectF frame) => throw new UnsupportedServiceException();
 
+    // --- Deno BrowserWindow-style runtime window control ---
+
+    /// <summary>Shows a hidden window.</summary>
+    void ShowWindow(ulong windowId) => throw new UnsupportedServiceException();
+
+    /// <summary>Hides a window without closing it.</summary>
+    void HideWindow(ulong windowId) => throw new UnsupportedServiceException();
+
+    /// <summary>Updates the window title.</summary>
+    void SetWindowTitle(ulong windowId, string title) => throw new UnsupportedServiceException();
+
+    /// <summary>Toggles whether the user can resize the window.</summary>
+    void SetWindowResizable(ulong windowId, bool resizable) => throw new UnsupportedServiceException();
+
+    /// <summary>Toggles always-on-top.</summary>
+    void SetWindowAlwaysOnTop(ulong windowId, bool alwaysOnTop) => throw new UnsupportedServiceException();
+
+    /// <summary>Reloads the window's web content.</summary>
+    void ReloadWindow(ulong windowId) => throw new UnsupportedServiceException();
+
+    /// <summary>Navigates the window to a new URL (subject to the navigation policy).</summary>
+    void NavigateWindow(ulong windowId, string url) => throw new UnsupportedServiceException();
+
+    /// <summary>Runs arbitrary JavaScript in the window's web context.</summary>
+    void ExecuteJavaScript(ulong windowId, string script) => throw new UnsupportedServiceException();
+
+    /// <summary>Opens the developer tools for a window.</summary>
+    void OpenDevTools(ulong windowId) => throw new UnsupportedServiceException();
+
+    /// <summary>Closes the developer tools for a window.</summary>
+    void CloseDevTools(ulong windowId) => throw new UnsupportedServiceException();
+
+    // --- Native notifications ---
+
+    /// <summary>Shows a native OS notification and returns its handle id.</summary>
+    uint ShowNotification(NotificationOptions options) => throw new UnsupportedServiceException();
+
+    /// <summary>Dismisses a previously shown notification.</summary>
+    void CloseNotification(uint notificationId) => throw new UnsupportedServiceException();
+
+    // --- Native menus ---
+
+    /// <summary>Installs the application menu (menu bar / app menu).</summary>
+    void SetApplicationMenu(MenuTemplate menu) => throw new UnsupportedServiceException();
+
+    /// <summary>Pops up a context menu at screen coordinates over a window.</summary>
+    void ShowContextMenu(ulong windowId, MenuTemplate menu, int x, int y) => throw new UnsupportedServiceException();
+
     OpenDialogResult ShowOpenDialog(OpenDialogOptions options) => throw new UnsupportedServiceException();
     string? ShowSaveDialog(SaveDialogOptions options) => throw new UnsupportedServiceException();
     MessageDialogResult ShowMessageDialog(MessageDialogOptions options) => throw new UnsupportedServiceException();

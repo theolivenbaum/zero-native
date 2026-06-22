@@ -11,7 +11,18 @@ public static class PanicCapture
     private static string? s_panicFile;
     private static string? s_traceFile;
     private static bool s_installed;
+    private static ErrorReporter? s_reporter;
     private static readonly object s_lock = new();
+
+    /// <summary>
+    /// Configures a remote error reporter (Deno <c>errorReporting.url</c>
+    /// parity). When set, captured panics are POSTed to the endpoint in
+    /// addition to being written to <c>last-panic.txt</c>.
+    /// </summary>
+    public static void ConfigureReporter(ErrorReporter? reporter)
+    {
+        lock (s_lock) { s_reporter = reporter; }
+    }
 
     public sealed record LogPaths(string LogDir, string TraceFile, string PanicFile);
 
@@ -84,6 +95,13 @@ public static class PanicCapture
         catch
         {
             // Never throw from inside a panic handler.
+        }
+
+        var reporter = s_reporter;
+        if (reporter is not null)
+        {
+            try { reporter.Report(message, stackTrace); }
+            catch { /* never throw from inside a panic handler */ }
         }
     }
 

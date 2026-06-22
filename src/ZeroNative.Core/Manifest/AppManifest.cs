@@ -127,7 +127,15 @@ public sealed record ManifestWindow(
     float? Y = null,
     bool Resizable = true,
     bool RestoreState = true,
-    Platform.WindowRestorePolicy RestorePolicy = Platform.WindowRestorePolicy.ClampToVisibleScreen);
+    Platform.WindowRestorePolicy RestorePolicy = Platform.WindowRestorePolicy.ClampToVisibleScreen,
+    bool Frameless = false,
+    bool AlwaysOnTop = false,
+    bool TransparentTitlebar = false,
+    bool NoActivate = false,
+    float? MinWidth = null,
+    float? MinHeight = null,
+    float? MaxWidth = null,
+    float? MaxHeight = null);
 
 public sealed record CefConfig(string Dir = "third_party/cef", bool AutoInstall = false);
 

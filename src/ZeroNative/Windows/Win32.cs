@@ -1,6 +1,7 @@
 #if ZERO_NATIVE_HAS_WEBVIEW2
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Threading.Tasks;
 
 namespace ZeroNative.Windows;
 
@@ -116,6 +117,15 @@ internal static partial class Win32
 
     [DllImport(User32)]
     private static extern void PostQuitMessage(int nExitCode);
+
+    [DllImport(User32, EntryPoint = "PostMessageW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    // Application-defined wake message used to nudge the message loop when work
+    // is queued on its synchronization context. WndProc ignores it (falls through
+    // to DefWindowProc); its only purpose is to return from a blocking GetMessage.
+    private const uint WM_ZERO_WAKE = 0x8000; // WM_APP
 
     [DllImport(User32)]
     private static extern int DestroyWindow(IntPtr hWnd);
@@ -439,14 +449,43 @@ internal static partial class Win32
         _callbacks[hwnd] = callbacks;
     }
 
-    public static void RunMessageLoop()
+    /// <summary>
+    /// Runs the GetMessage/DispatchMessage loop until WM_QUIT. <paramref name="onPump"/>
+    /// runs after every dispatched message so queued continuations (e.g. the
+    /// WebView2 synchronization context) execute on this thread.
+    /// </summary>
+    public static void RunMessageLoop(Action? onPump = null)
     {
         while (GetMessageW(out var msg, IntPtr.Zero, 0, 0) > 0)
         {
             TranslateMessage(ref msg);
             DispatchMessageW(ref msg);
+            onPump?.Invoke();
         }
+        onPump?.Invoke();
     }
+
+    /// <summary>
+    /// Pumps the message loop until <paramref name="task"/> completes, running
+    /// <paramref name="onPump"/> after each message. WebView2 creation must be
+    /// awaited this way: it is an STA COM operation whose completion is delivered
+    /// through this thread's message pump, so the pump has to keep running while
+    /// we wait rather than blocking the thread.
+    /// </summary>
+    public static void PumpUntilCompleted(Task task, Action onPump)
+    {
+        while (!task.IsCompleted && GetMessageW(out var msg, IntPtr.Zero, 0, 0) > 0)
+        {
+            TranslateMessage(ref msg);
+            DispatchMessageW(ref msg);
+            onPump();
+        }
+        onPump();
+    }
+
+    /// <summary>Posts a wake message so a blocking <see cref="RunMessageLoop"/> returns.</summary>
+    public static void WakeMessageLoop(IntPtr hwnd) =>
+        PostMessageW(hwnd, WM_ZERO_WAKE, IntPtr.Zero, IntPtr.Zero);
 
     public static (int width, int height) GetClientSize(IntPtr hwnd)
     {
